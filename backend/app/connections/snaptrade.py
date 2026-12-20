@@ -9,10 +9,9 @@ Account balance = total equity (cash + positions) for net worth.
 from __future__ import annotations
 
 import asyncio
-import logging
 import uuid
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,20 +22,20 @@ from app.connections.provider import (
     ProviderHolding,
     ProviderSnapshot,
     ProviderTransaction,
+    currency_code,
+    decimal_or_none,
 )
 from app.core.config import get_settings
 from app.core.security import decrypt_secret, encrypt_secret
 from app.users.models import User
 
-logger = logging.getLogger(__name__)
-
 LOGIN_PREFIX = "snaptrade:"
 
-# Known broker slugs for Connect UI shortcuts (SnapTrade integrations table).
+# SnapTrade integration slugs: https://support.snaptrade.com/brokerages
 BROKER_SLUGS = {
-    "wealthsimple": "WEALTHSIMPLE",
-    "ibkr": "INTERACTIVE-BROKERS",
-    "interactive-brokers": "INTERACTIVE-BROKERS",
+    "wealthsimple": "WEALTHSIMPLETRADE",
+    "ibkr": "INTERACTIVE-BROKERS-FLEX",
+    "interactive-brokers": "INTERACTIVE-BROKERS-FLEX",
 }
 
 
@@ -52,15 +51,6 @@ def parse_login_id(login_id: str) -> tuple[str, str, str]:
     if len(parts) != 3 or not all(parts):
         raise ProviderError("Invalid SnapTrade connection credentials")
     return parts[0], parts[1], parts[2]
-
-
-def _dec(value: Any, default: str = "0") -> Decimal:
-    if value is None:
-        return Decimal(default)
-    try:
-        return Decimal(str(value))
-    except (InvalidOperation, ValueError):
-        return Decimal(default)
 
 
 def _client():
@@ -149,17 +139,14 @@ async def create_portal_url(
     def _login() -> str:
         try:
             resp = client.authentication.login_snap_trade_user(**kwargs)
-        except TypeError:
-            resp = client.authentication.login_snap_trade_user(
-                user_id=user_id,
-                user_secret=user_secret,
-            )
+        except Exception as exc:
+            raise ProviderError("Could not open the brokerage portal") from exc
         body = _body(resp)
-        if isinstance(body, str) and body.startswith("http"):
+        if isinstance(body, str) and body.startswith("https://"):
             return body
         if isinstance(body, dict):
             for key in ("redirectURI", "redirectUri", "loginLink", "url"):
-                if body.get(key):
+                if str(body.get(key)).startswith("https://"):
                     return str(body[key])
         raise ProviderError("SnapTrade did not return a connection portal URL")
 
@@ -174,8 +161,8 @@ async def list_authorizations(*, user_id: str, user_secret: str) -> list[dict]:
             resp = client.connections.list_brokerage_authorizations(
                 user_id=user_id, user_secret=user_secret
             )
-        except AttributeError:
-            resp = client.connections.list(user_id=user_id, user_secret=user_secret)
+        except Exception as exc:
+            raise ProviderError("Could not retrieve brokerage connections") from exc
         body = _body(resp)
         if isinstance(body, list):
             return [b for b in body if isinstance(b, dict)]
@@ -205,264 +192,199 @@ def _parse_activity_date(raw: Any) -> date | None:
         return None
 
 
-def _activity_amount(act: dict) -> Decimal:
-    """Map SnapTrade activity to Woney sign: +in / −out."""
-    typ = str(act.get("type") or act.get("activity_type") or "").upper()
-    amount = _dec(act.get("amount") or act.get("net_cash") or act.get("trade_value"))
-    if amount == 0:
-        units = _dec(act.get("units") or act.get("quantity"))
-        price = _dec(act.get("price"))
-        amount = abs(units * price)
-    amount = abs(amount)
-    if typ in {"BUY", "FEE", "TAX", "WITHDRAWAL"}:
-        return -amount
-    if typ in {"SELL", "DIVIDEND", "INTEREST", "DISTRIBUTION", "CONTRIBUTION", "DEPOSIT"}:
-        return amount
-    raw = act.get("amount")
-    if raw is not None:
-        return _dec(raw)
-    return Decimal("0")
-
-
-def _holding_from_position(pos: dict) -> ProviderHolding | None:
-    symbol_obj = pos.get("symbol") or pos.get("universal_symbol") or {}
-    if isinstance(symbol_obj, dict):
-        nested = symbol_obj.get("symbol") if isinstance(symbol_obj.get("symbol"), dict) else symbol_obj
-        ticker = (
-            nested.get("raw_symbol")
-            or nested.get("symbol")
-            or nested.get("ticker")
-            or symbol_obj.get("raw_symbol")
-            or symbol_obj.get("id")
-        )
-        name = nested.get("description") or nested.get("name") or symbol_obj.get("description")
-        ext = str(symbol_obj.get("id") or ticker or "")
-    else:
-        ticker = str(symbol_obj or pos.get("ticker") or "")
-        name = None
-        ext = ticker
-    if not ticker and not ext:
-        return None
-    qty = _dec(pos.get("units") or pos.get("quantity") or pos.get("open_quantity"))
-    price = pos.get("price") or pos.get("average_purchase_price")
-    price_d = _dec(price) if price is not None else None
-    mv = pos.get("market_value") or pos.get("value")
-    if mv is None and price_d is not None:
-        mv = qty * price_d
-    currency = "CAD"
-    cur = pos.get("currency")
-    if isinstance(cur, dict):
-        currency = str(cur.get("code") or cur.get("id") or "CAD")[:3]
-    elif isinstance(cur, str) and cur:
-        currency = cur[:3]
+def _holding_from_position(pos: dict) -> ProviderHolding:
+    symbol = pos.get("instrument") or pos.get("symbol") or pos.get("universal_symbol") or pos.get("ticker")
+    wrapper = symbol if isinstance(symbol, dict) else {"symbol": symbol}
+    nested = wrapper.get("symbol")
+    security = nested if isinstance(nested, dict) else wrapper
+    ticker = security.get("raw_symbol") or security.get("symbol") or security.get("ticker")
+    ext = wrapper.get("id") or security.get("id") or ticker
+    name = security.get("description") or security.get("name") or wrapper.get("description")
+    qty = decimal_or_none(pos.get("units", pos.get("quantity", pos.get("open_quantity"))))
+    if not ext or qty is None:
+        raise ProviderError("Incomplete brokerage position. Try syncing again.")
+    price = decimal_or_none(pos.get("price"))
+    value = decimal_or_none(pos.get("market_value", pos.get("value")))
+    if value is None and price is not None:
+        kind = security.get("kind")
+        if kind == "option":
+            multiplier = decimal_or_none(security.get("multiplier"))
+            if multiplier is not None:
+                value = qty * price * multiplier
+        elif kind in {None, "stock", "preferred_stock", "adr", "etf", "mutualfund", "cef", "crypto"}:
+            value = qty * price
+        # For futures, bonds, CFDs and other instruments, a quote multiplied
+        # by quantity need not be market value. Leave unreported values empty.
     return ProviderHolding(
         external_id=str(ext)[:128],
         symbol=str(ticker or ext)[:64],
-        name=(str(name)[:200] if name else None),
+        name=str(name)[:200] if name else None,
         quantity=qty,
-        price=price_d,
-        market_value=_dec(mv),
-        currency=currency.upper(),
+        price=price,
+        market_value=value,
+        currency=currency_code(pos.get("currency") or security.get("currency")),
+    )
+
+
+def _read_positions(info, params: dict) -> tuple[list[ProviderHolding], list[ProviderHolding]]:
+    as_of = None
+    # The unified response includes derivative positions as well as equities.
+    get_all = getattr(info, "get_all_account_positions", None)
+    if get_all is not None:
+        payload = _body(get_all(**params))
+        rows = payload.get("results")
+        timestamp = (payload.get("data_freshness") or {}).get("as_of")
+        if timestamp:
+            as_of = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
+    else:
+        rows = _body(info.get_user_account_positions(**params))
+    if not isinstance(rows, list):
+        raise ProviderError("Could not read brokerage positions")
+    holdings = []
+    noncash = []
+    seen = set()
+    for pos in rows:
+        h = _holding_from_position(pos)
+        if h.external_id in seen:
+            raise ProviderError("Duplicate brokerage position. Try syncing again.")
+        seen.add(h.external_id)
+        h.as_of = as_of
+        holdings.append(h)
+        # SnapTrade also includes money-market cash equivalents in cash.
+        if not pos.get("cash_equivalent") and (pos.get("instrument") or {}).get("kind") != "cash":
+            noncash.append(h)
+    return holdings, noncash
+
+
+def _fallback_balance(
+    rows: list, noncash: list[ProviderHolding], currency: str
+) -> tuple[Decimal | None, str]:
+    """Only reconstruct a balance from complete, same-currency components."""
+    if not isinstance(rows, list) or not rows:
+        return None, currency
+    values = [(h.currency, h.market_value) for h in noncash]
+    for row in rows:
+        cash = row.get("cash")
+        if isinstance(cash, dict):
+            cash = cash.get("amount")
+        values.append((currency_code(row.get("currency")), decimal_or_none(cash)))
+    codes = {code for code, _ in values}
+    if currency == "XXX" and len(codes) == 1:
+        currency = next(iter(codes))
+    if currency == "XXX" or codes != {currency}:
+        return None, currency
+    total = Decimal(0)
+    for _, value in values:
+        if value is None:
+            return None, currency
+        total += value
+    return total, currency
+
+
+def _activities(info, params: dict) -> list[ProviderTransaction]:
+    end = datetime.now(UTC).date()
+    start = end - timedelta(days=365)
+    transactions = []
+    offset = 0
+    while True:
+        page = _body(info.get_account_activities(
+            **params, start_date=start, end_date=end, offset=offset, limit=1000
+        ))
+        rows = page.get("data", page.get("activities")) if isinstance(page, dict) else page
+        if not isinstance(rows, list):
+            raise ProviderError("Could not read brokerage activity")
+        for act in rows:
+            d = _parse_activity_date(
+                act.get("trade_date") or act.get("settlement_date") or act.get("date")
+            )
+            # The provider reports signed cash impact. A reversal may carry
+            # the opposite sign of the original transaction type. Never
+            # synthesize a cash movement from units times a quote.
+            amount = decimal_or_none(act.get("amount", act.get("net_cash")))
+            if d is None or not amount:
+                continue
+            key = act.get("id") or act.get("external_reference_id")
+            if not key:
+                fields = (params["account_id"], d, act.get("type"), act.get("description"), amount)
+                key = str(uuid.uuid5(uuid.NAMESPACE_URL, str(fields)))
+            transactions.append(ProviderTransaction(
+                external_id=str(key)[:64],
+                date=d,
+                description=str(act.get("description") or act.get("type") or "Brokerage activity")[:500],
+                amount=amount,
+                currency=currency_code(act.get("currency")),
+            ))
+        pagination = page.get("pagination") if isinstance(page, dict) else None
+        if not pagination:
+            return transactions
+        if int(pagination.get("offset", offset)) != offset:
+            raise ProviderError("Inconsistent brokerage activity pages")
+        offset += len(rows)
+        if offset >= int(pagination["total"]):
+            return transactions
+        if not rows:
+            raise ProviderError("Incomplete brokerage activity history")
+
+
+def _brokerage_account(info, acct: dict, credentials: dict) -> ProviderAccount:
+    params = dict(credentials, account_id=acct["id"])
+    # account.balance.total is the broker's reported market value. It
+    # already includes cash. Zero is authoritative too.
+    total = (acct.get("balance") or {}).get("total") or {}
+    currency = currency_code(total.get("currency") or acct.get("currency"))
+    amount = decimal_or_none(total.get("amount"))
+    sync = (acct.get("sync_status") or {}).get("holdings") or {}
+    holdings = None
+    if not sync.get("holdings_unavailable"):
+        if sync.get("initial_sync_completed") is False:
+            raise ProviderError("Your brokerage is preparing positions. Try syncing again shortly.")
+        holdings, noncash = _read_positions(info, params)
+        if amount is None:
+            cash = _body(info.get_user_account_balance(**params))
+            amount, currency = _fallback_balance(cash, noncash, currency)
+    return ProviderAccount(
+        external_id=str(acct["id"])[:64],
+        name=str(acct.get("name") or (acct.get("meta") or {}).get("name") or "Investment account")[:120],
+        type="investment",
+        currency=currency,
+        balance=amount,
+        transactions=_activities(info, params),
+        holdings=holdings,
     )
 
 
 class SnapTradeProvider:
-    """Fetches accounts, equity balance, holdings, and recent activities."""
+    """Only replace a snapshot after all of the provider requests succeed."""
 
     async def fetch_snapshot(self, login_id: str) -> ProviderSnapshot:
         authorization_id, user_id, user_secret = parse_login_id(login_id)
-        client = _client()
+        credentials = {"user_id": user_id, "user_secret": user_secret}
+        auths = await list_authorizations(**credentials)
+        auth = next((a for a in auths if str(a.get("id")) == authorization_id), None)
+        if auth is None or auth.get("disabled"):
+            raise ProviderError("Reconnect the brokerage before syncing.")
+        info = _client().account_information
 
         def _fetch() -> ProviderSnapshot:
             try:
-                auths: list[dict] = []
-                try:
-                    resp = client.connections.list_brokerage_authorizations(
-                        user_id=user_id, user_secret=user_secret
-                    )
-                    body = _body(resp)
-                    if isinstance(body, list):
-                        auths = [a for a in body if isinstance(a, dict)]
-                except Exception:  # noqa: BLE001
-                    logger.exception("list_brokerage_authorizations failed")
-
-                auth = next(
-                    (a for a in auths if str(a.get("id")) == authorization_id),
-                    None,
-                )
-                institution = _institution_name(auth) or "Brokerage"
-
-                accounts_resp = client.account_information.list_user_accounts(
-                    user_id=user_id, user_secret=user_secret
-                )
-                accounts_body = _body(accounts_resp)
-                if not isinstance(accounts_body, list):
-                    accounts_body = []
-
-                end = datetime.now(UTC).date()
-                start = end - timedelta(days=365)
-                provider_accounts: list[ProviderAccount] = []
-
-                for acct in accounts_body:
-                    if not isinstance(acct, dict):
+                rows = _body(info.list_user_accounts(**credentials))
+                accounts = []
+                for acct in rows:
+                    ref = acct.get("brokerage_authorization") or acct.get("brokerage_authorization_id")
+                    if str(ref) != authorization_id:
                         continue
-                    auth_ref = acct.get("brokerage_authorization") or acct.get(
-                        "brokerage_authorization_id"
-                    )
-                    if auth_ref and str(auth_ref) != authorization_id:
-                        continue
-                    acct_id = str(acct.get("id") or "")
-                    if not acct_id:
-                        continue
-
-                    balance = Decimal("0")
-                    try:
-                        bal_resp = client.account_information.get_user_account_balance(
-                            account_id=acct_id,
-                            user_id=user_id,
-                            user_secret=user_secret,
-                        )
-                        bal_body = _body(bal_resp)
-                        if isinstance(bal_body, list):
-                            for b in bal_body:
-                                if not isinstance(b, dict):
-                                    continue
-                                for key in ("total", "market_value", "total_value", "cash"):
-                                    if b.get(key) is not None:
-                                        balance = _dec(b[key])
-                                        break
-                                else:
-                                    cash = b.get("cash")
-                                    if isinstance(cash, dict) and cash.get("amount") is not None:
-                                        balance = _dec(cash["amount"])
-                        elif isinstance(bal_body, dict):
-                            balance = _dec(
-                                bal_body.get("total")
-                                or bal_body.get("market_value")
-                                or bal_body.get("cash")
-                            )
-                    except Exception:  # noqa: BLE001
-                        logger.exception("balance fetch failed for %s", acct_id)
-
-                    holdings: list[ProviderHolding] = []
-                    try:
-                        pos_resp = client.account_information.get_user_account_positions(
-                            account_id=acct_id,
-                            user_id=user_id,
-                            user_secret=user_secret,
-                        )
-                        pos_body = _body(pos_resp)
-                        positions: list = []
-                        if isinstance(pos_body, list):
-                            positions = pos_body
-                        elif isinstance(pos_body, dict):
-                            positions = (
-                                pos_body.get("positions")
-                                or pos_body.get("stock_positions")
-                                or []
-                            )
-                        for pos in positions:
-                            if isinstance(pos, dict):
-                                h = _holding_from_position(pos)
-                                if h:
-                                    holdings.append(h)
-                    except Exception:  # noqa: BLE001
-                        logger.exception("positions fetch failed for %s", acct_id)
-
-                    if balance == 0 and holdings:
-                        balance = sum((h.market_value for h in holdings), Decimal("0"))
-
-                    transactions: list[ProviderTransaction] = []
-                    try:
-                        act_resp = client.account_information.get_account_activities(
-                            account_id=acct_id,
-                            user_id=user_id,
-                            user_secret=user_secret,
-                            start_date=start.isoformat(),
-                            end_date=end.isoformat(),
-                        )
-                        act_body = _body(act_resp)
-                        activities: list = []
-                        if isinstance(act_body, dict):
-                            activities = act_body.get("data") or act_body.get("activities") or []
-                        elif isinstance(act_body, list):
-                            activities = act_body
-                        for act in activities:
-                            if not isinstance(act, dict):
-                                continue
-                            d = _parse_activity_date(
-                                act.get("trade_date")
-                                or act.get("settlement_date")
-                                or act.get("date")
-                            )
-                            if d is None:
-                                continue
-                            ext = str(
-                                act.get("id")
-                                or act.get("external_reference_id")
-                                or f"{acct_id}-{d}-{act.get('type')}-{act.get('description')}"
-                            )[:64]
-                            desc = str(
-                                act.get("description")
-                                or act.get("type")
-                                or "Brokerage activity"
-                            )[:500]
-                            amount = _activity_amount(act)
-                            if amount == 0:
-                                continue
-                            currency = "CAD"
-                            cur = act.get("currency")
-                            if isinstance(cur, dict):
-                                currency = str(cur.get("code") or "CAD")[:3]
-                            elif isinstance(cur, str) and cur:
-                                currency = cur[:3]
-                            transactions.append(
-                                ProviderTransaction(
-                                    external_id=ext,
-                                    date=d,
-                                    description=desc,
-                                    amount=amount,
-                                    currency=currency.upper(),
-                                )
-                            )
-                    except Exception:  # noqa: BLE001
-                        logger.exception("activities fetch failed for %s", acct_id)
-
-                    meta = acct.get("meta") if isinstance(acct.get("meta"), dict) else {}
-                    name = str(
-                        acct.get("name")
-                        or meta.get("name")
-                        or acct.get("number")
-                        or "Investment account"
-                    )[:120]
-                    currency = "CAD"
-                    cur = acct.get("currency")
-                    if isinstance(cur, dict):
-                        currency = str(cur.get("code") or "CAD")[:3]
-                    elif isinstance(cur, str) and cur:
-                        currency = cur[:3]
-
-                    provider_accounts.append(
-                        ProviderAccount(
-                            external_id=acct_id[:64],
-                            name=name,
-                            type="investment",
-                            currency=currency.upper(),
-                            balance=balance,
-                            transactions=transactions,
-                            holdings=holdings,
-                        )
-                    )
-
+                    accounts.append(_brokerage_account(info, acct, credentials))
+                if not accounts:
+                    raise ProviderError("No linked accounts are ready. Try syncing again shortly.")
                 return ProviderSnapshot(
                     request_id=str(uuid.uuid4()),
-                    institution_name=institution,
-                    accounts=provider_accounts,
+                    institution_name=_institution_name(auth) or "Brokerage",
+                    accounts=accounts,
                 )
             except ProviderError:
                 raise
-            except Exception as exc:  # noqa: BLE001
-                logger.exception("SnapTrade snapshot failed")
+            except Exception as exc:
+                # Keep the previous snapshot intact on partial provider failures.
                 raise ProviderError("Could not sync brokerage account") from exc
 
         return await asyncio.to_thread(_fetch)

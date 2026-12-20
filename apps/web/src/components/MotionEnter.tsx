@@ -56,20 +56,17 @@ export function FadeIn({
   animate = true,
   ...rest
 }: FadeInProps) {
-  const reduce = useReducedMotion();
-  const skip = reduce || !animate;
-
+  // Render visible HTML on the server. CSS resolves motion preferences before paint.
   return (
     <motion.div
-      className={className}
-      initial={skip ? false : { opacity: 0, y }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{
-        duration: skip ? 0 : 0.28,
-        delay: skip ? 0 : delay,
-        ease: ENTER_EASE,
-      }}
       {...rest}
+      className={className}
+      data-enter={animate ? "fade" : undefined}
+      style={{
+        ...rest.style,
+        "--entry-y": y + "px",
+        "--entry-delay": delay + "s",
+      } as HTMLMotionProps<"div">["style"]}
     >
       {children}
     </motion.div>

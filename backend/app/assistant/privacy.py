@@ -8,7 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.core.config import get_settings
-from app.core.llm import LlmMessage
+from app.core.llm import LlmMessage, LlmToolCall
 from app.core.money import quantize_money
 
 # Stable replacement tokens
@@ -68,11 +68,15 @@ def _account_label(index: int, acc_type: str | None, name: str | None) -> str:
     return f"Account {letter}"
 
 
+def _balance(value: Any) -> str | None:
+    return None if value is None else str(quantize_money(value))
+
+
 def sanitize_tool_payload(name: str, data: Any) -> Any:
     """Allowlist tool JSON for the LLM — drop UUIDs, masks, tokens."""
     if name == "get_net_worth":
         if not isinstance(data, dict):
-            return {"total": "0", "currency": "CAD", "accounts": []}
+            return {"total": None, "totals": {}, "currency": "CAD", "accounts": []}
         accounts_in = data.get("accounts") or []
         accounts_out = []
         for i, acc in enumerate(accounts_in):
@@ -81,15 +85,19 @@ def sanitize_tool_payload(name: str, data: Any) -> Any:
             accounts_out.append(
                 {
                     "display_name": _account_label(
-                        i, str(acc.get("type") or ""), str(acc.get("name") or "")
+                        i, str(acc.get("type") or ""),
+                        str(acc.get("name") or acc.get("display_name") or ""),
                     ),
                     "type": acc.get("type") or "account",
-                    "balance": str(quantize_money(Decimal(str(acc.get("balance") or 0)))),
+                    "currency": acc.get("currency") or data.get("currency") or "XXX",
+                    "balance": _balance(acc.get("balance")),
+                    "statement_only": acc.get("provider") == "csv" or bool(acc.get("statement_only")),
                 }
             )
         return {
             "currency": data.get("currency") or "CAD",
-            "total": str(quantize_money(Decimal(str(data.get("total") or 0)))),
+            "total": _balance(data.get("total")),
+            "totals": {key: _balance(value) for key, value in (data.get("totals") or {}).items()},
             "accounts": accounts_out,
         }
 
@@ -97,7 +105,8 @@ def sanitize_tool_payload(name: str, data: Any) -> Any:
         rows = data if isinstance(data, list) else []
         return [
             {
-                "name": str(r.get("name") or "Other"),
+                "name": _scrub_string(str(r.get("name") or "Other")),
+                "currency": r.get("currency") or "CAD",
                 "amount": str(quantize_money(Decimal(str(r.get("amount") or 0)))),
             }
             for r in rows
@@ -109,9 +118,10 @@ def sanitize_tool_payload(name: str, data: Any) -> Any:
             return {"categories": []}
         cats = data.get("categories") or []
         return {
+            "currency": data.get("currency") or "CAD",
             "categories": [
                 {
-                    "name": str(c.get("name") or "Category"),
+                    "name": _scrub_string(str(c.get("name") or "Category")),
                     "target": str(quantize_money(Decimal(str(c.get("target") or 0)))),
                     "spent": str(
                         quantize_money(
@@ -138,7 +148,8 @@ def sanitize_tool_payload(name: str, data: Any) -> Any:
                 summary = redact_user_text(summary)
             out.append(
                 {
-                    "name": str(g.get("name") or "Goal"),
+                    "name": _scrub_string(str(g.get("name") or "Goal")),
+                    "currency": g.get("currency") or "CAD",
                     "type": str(g.get("type") or "save"),
                     "target": str(quantize_money(Decimal(str(g.get("target") or 0)))),
                     "current": str(quantize_money(Decimal(str(g.get("current") or 0)))),
@@ -151,6 +162,7 @@ def sanitize_tool_payload(name: str, data: Any) -> Any:
         if not isinstance(data, dict):
             return {"current_surplus": "0", "scenario_surplus": "0"}
         return {
+            "currency": data.get("currency") or "CAD",
             "current_surplus": str(
                 quantize_money(Decimal(str(data.get("current_surplus") or 0)))
             ),
@@ -194,29 +206,22 @@ def _scrub_string(value: str) -> str:
 
 
 def sanitize_for_llm(messages: list[LlmMessage]) -> list[LlmMessage]:
-    """Last-line filter on every outbound LLM message. Fail closed on errors."""
-    try:
-        out: list[LlmMessage] = []
-        for m in messages:
-            content = m.content if m.content is not None else ""
-            if m.role == "tool":
-                # Tool content should already be allowlisted; still scrub text patterns
-                content = _scrub_string(content)
-            elif m.role in ("user", "assistant", "system"):
-                content = _scrub_string(content)
-            else:
-                content = _scrub_string(content)
-            out.append(
-                LlmMessage(
-                    role=m.role,
-                    content=content,
-                    tool_call_id=m.tool_call_id,
-                    name=m.name,
-                )
+    """Apply the same privacy filter to text and echoed tool arguments."""
+    out = []
+    for m in messages:
+        calls = [
+            LlmToolCall(
+                id=call.id,
+                name=call.name,
+                arguments=json.loads(_scrub_string(json.dumps(call.arguments, allow_nan=False))),
             )
-        return out
-    except Exception as exc:
-        raise RuntimeError("sanitize_for_llm failed") from exc
+            for call in m.tool_calls
+        ]
+        out.append(LlmMessage(
+            role=m.role, content=_scrub_string(m.content or ""),
+            tool_call_id=m.tool_call_id, name=m.name, tool_calls=calls,
+        ))
+    return out
 
 
 def cap_history(messages: list[LlmMessage], max_turns: int = _HISTORY_CAP) -> list[LlmMessage]:
@@ -225,6 +230,8 @@ def cap_history(messages: list[LlmMessage], max_turns: int = _HISTORY_CAP) -> li
     rest = [m for m in messages if m.role in ("user", "assistant")]
     if len(rest) > max_turns:
         rest = rest[-max_turns:]
+    if rest and rest[0].role == "assistant":
+        rest = rest[1:]  # A truncated transcript must still begin with a user turn.
     return [*system, *rest]
 
 

@@ -2,10 +2,9 @@ import asyncio
 from logging.config import fileConfig
 
 from alembic import context
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.config import get_settings
-from app.core.database import Base
+from app.core.database import Base, create_database_engine, database_url, migration_connection
 
 # Import models so they register on Base.metadata.
 from app.account import models as _account_models  # noqa: F401
@@ -29,7 +28,7 @@ target_metadata = Base.metadata
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=get_settings().database_url,
+        url=database_url(get_settings().database_url),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -45,10 +44,16 @@ def _run_migrations(connection) -> None:
 
 
 async def run_migrations_online() -> None:
-    engine = create_async_engine(get_settings().database_url)
-    async with engine.connect() as connection:
-        await connection.run_sync(_run_migrations)
-    await engine.dispose()
+    engine = create_database_engine()
+    try:
+        connection = await migration_connection(engine)
+        try:
+            # Never retry DDL; errors should abort startup.
+            await connection.run_sync(_run_migrations)
+        finally:
+            await connection.close()
+    finally:
+        await engine.dispose()
 
 
 if context.is_offline_mode():

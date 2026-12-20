@@ -74,6 +74,7 @@ def recommend_cuts(
     category_spend: dict[str, Decimal],
     gap: Decimal,
     protected: set[str] | None = None,
+    currency: str | None = None,
 ) -> list[tuple[str, Decimal, str]]:
     """Suggest cuts from the largest discretionary categories until gap is covered."""
     protected = protected or {"housing", "utilities", "income", "transfers", "fees"}
@@ -91,6 +92,6 @@ def recommend_cuts(
         cut = min(remaining, quantize_money(amt * Decimal("0.20")))
         if cut <= 0:
             continue
-        cuts.append((slug, cut, f"Reduce {slug} by about {format_money(cut)}/month"))
+        cuts.append((slug, cut, f"Reduce {slug} by about {format_money(cut, currency)}/month"))
         remaining -= cut
     return cuts

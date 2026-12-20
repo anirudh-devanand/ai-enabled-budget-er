@@ -1,22 +1,18 @@
 import type { Metadata } from "next";
-import { Manrope, Newsreader } from "next/font/google";
+import "@fontsource-variable/newsreader/index.css";
+import "@fontsource-variable/manrope/index.css";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import "./globals.css";
 
-const sans = Manrope({
-  subsets: ["latin"],
-  variable: "--font-sans",
-  display: "swap",
-});
-
-const display = Newsreader({
-  subsets: ["latin"],
-  variable: "--font-display",
-  display: "swap",
-});
+import "./woney.css";
 
 export const metadata: Metadata = {
-  title: "Woney — Money, made clear",
+  title: { default: "Woney | Canadian personal finance", template: "%s | Woney" },
+  openGraph: {
+    title: "Woney | Canadian personal finance",
+    description: "Track accounts, understand spending and set savings goals across currencies.",
+    type: "website", locale: "en_CA",
+  },
   description: "Canadian personal finance with clear categorization and calm planning.",
   icons: {
     icon: [
@@ -45,7 +41,7 @@ const themeBoot = `
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en-CA" className={`${sans.variable} ${display.variable}`} suppressHydrationWarning>
+    <html lang="en-CA" suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: themeBoot }} />
       </head>

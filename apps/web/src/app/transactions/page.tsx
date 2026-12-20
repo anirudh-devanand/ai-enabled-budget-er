@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AccountResponse,
   CategoryResponse,
@@ -13,7 +13,7 @@ import { FadeIn } from "@/components/MotionEnter";
 import { TransactionsSkeleton } from "@/components/Skeleton";
 import { AppShell, CategoryIcon, FilterBar } from "@/components/ui";
 import { api } from "@/lib/api";
-import { isUnauthorized } from "@/lib/errors";
+import { isUnauthorized, userFacingError } from "@/lib/errors";
 import { formatMoney } from "@/lib/ui";
 
 function CorrectionForm({
@@ -31,8 +31,12 @@ function CorrectionForm({
   );
   const [busy, setBusy] = useState(false);
 
+  const saving = useRef(false);
+  const [error, setError] = useState("");
   async function save() {
-    if (!categoryId) return;
+    if (!categoryId || saving.current) return;
+    saving.current = true;
+    setError("");
     setBusy(true);
     try {
       const result = await api.correctTransaction(
@@ -45,27 +49,30 @@ function CorrectionForm({
           ? `Saved — also fixed ${result.reapplied_count} matching transaction${result.reapplied_count === 1 ? "" : "s"}`
           : "Saved",
       );
-    } catch {
-      onDone("Could not save that change. Please try again.");
+    } catch (err) {
+      setError(userFacingError(err, "Could not save that change. Please try again."));
+      saving.current = false;
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 10 }}>
+    <form className="correction" onSubmit={(e) => { e.preventDefault(); void save(); }}>
       <input
+        disabled={busy}
         aria-label="Merchant name"
         value={merchant}
         onChange={(e) => setMerchant(e.target.value)}
         style={{ maxWidth: 220 }}
       />
       <select
+        disabled={busy}
         aria-label="Category"
         value={categoryId}
         onChange={(e) => setCategoryId(e.target.value)}
         style={{
-          background: "#fff",
+          background: "var(--surface)",
           color: "var(--text)",
           border: "1px solid var(--border-strong)",
           borderRadius: 10,
@@ -81,10 +88,11 @@ function CorrectionForm({
           </option>
         ))}
       </select>
-      <button type="button" className="btn btn-primary" onClick={save} disabled={busy || !categoryId}>
-        Save
+      <button type="submit" className="btn btn-primary" disabled={busy || !categoryId}>
+        {busy ? "Saving…" : "Save"}
       </button>
-    </div>
+      {error && <p role="alert" className="error">{error}</p>}
+    </form>
   );
 }
 
@@ -108,9 +116,13 @@ export default function TransactionsPage() {
   const [ready, setReady] = useState(false);
   const [listLoading, setListLoading] = useState(false);
 
+  const request = useRef(0);
+  const [loadError, setLoadError] = useState("");
   const load = useCallback(
     async (hid: string) => {
+      const id = ++request.current;
       setListLoading(true);
+      setLoadError("");
       try {
         const result = await api.listTransactions(hid, {
           limit: 100,
@@ -121,12 +133,16 @@ export default function TransactionsPage() {
           dateTo: dateTo || undefined,
           needsReview: reviewOnly ? true : undefined,
         });
-        setTransactions(result.items);
+        if (id === request.current) setTransactions(result.items);
+      } catch (err) {
+        if (id !== request.current) return;
+        if (isUnauthorized(err)) router.replace("/login");
+        else setLoadError(userFacingError(err, "Could not load activity."));
       } finally {
-        setListLoading(false);
+        if (id === request.current) setListLoading(false);
       }
     },
-    [q, accountId, categoryId, dateFrom, dateTo, reviewOnly],
+    [q, accountId, categoryId, dateFrom, dateTo, reviewOnly, router],
   );
 
   useEffect(() => {
@@ -134,7 +150,7 @@ export default function TransactionsPage() {
       try {
         const households = await api.listHouseholds();
         const hid = households[0]?.id ?? null;
-        setHouseholdId(hid);
+
         if (!hid) {
           setReady(true);
           return;
@@ -143,16 +159,23 @@ export default function TransactionsPage() {
           api.listCategories(hid),
           api.listAccounts(hid),
         ]);
+        setHouseholdId(hid);
         setCategories(cats);
         setAccounts(accs);
-        await load(hid);
         setReady(true);
       } catch (err) {
         if (isUnauthorized(err)) router.replace("/login");
-        else setReady(true);
+        else { setReady(true); setLoadError(userFacingError(err)); }
       }
     })();
-  }, [router, load]);
+  }, [router]);
+
+  useEffect(() => {
+    if (!ready || !householdId) return;
+    setEditing(null);
+    const timer = setTimeout(() => void load(householdId), 180);
+    return () => { clearTimeout(timer); request.current++; };
+  }, [load, householdId, ready]);
 
   const catMap = Object.fromEntries(categories.map((c) => [c.id, c]));
 
@@ -165,7 +188,7 @@ export default function TransactionsPage() {
       <div className="page-header">
         <div>
           <h1>Activity</h1>
-          <p>Filter, review, and correct categories — Woney learns from every fix.</p>
+          <p>Review spending and correct how similar transactions are categorized.</p>
         </div>
       </div>
 
@@ -216,6 +239,7 @@ export default function TransactionsPage() {
       </FilterBar>
 
       <AnimatedToast message={toast} />
+      {loadError && <p role="alert" className="error">{loadError} <button className="btn btn-ghost" onClick={() => householdId && accounts.length ? reload() : window.location.reload()}>Retry</button></p>}
 
       {!ready || (listLoading && transactions.length === 0) ? (
         <TransactionsSkeleton />
@@ -265,7 +289,7 @@ export default function TransactionsPage() {
                       </div>
                     </div>
                     {editing === t.id && (
-                      <div style={{ padding: "0 16px 16px 74px" }}>
+                      <div style={{ padding: "0 16px 16px" }}>
                         <CorrectionForm
                           transaction={t}
                           categories={categories}
@@ -283,9 +307,12 @@ export default function TransactionsPage() {
               })}
             </AnimatePresence>
             {transactions.length === 0 && (
-              <p style={{ padding: 24 }} className="muted">
-                No transactions match these filters.
-              </p>
+              !loadError && <div className="empty-state">
+                <p>No activity matches this view.</p>
+                <button className="btn btn-ghost" onClick={() => {
+                  setAccountId(""); setCategoryId(""); setQ(""); setDateFrom(""); setDateTo(""); setReviewOnly(false);
+                }}>Clear filters</button>
+              </div>
             )}
           </div>
         </FadeIn>

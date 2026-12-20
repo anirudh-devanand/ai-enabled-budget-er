@@ -100,7 +100,10 @@ export interface AccountResponse {
   name: string;
   type: string;
   currency: string;
-  balance: string;
+  balance: string | null;
+  provider?: string;
+  last_synced_at?: string | null;
+  sync_status?: string;
   masked_number: string | null;
   nickname?: string | null;
   notes?: string | null;
@@ -120,7 +123,7 @@ export interface HoldingResponse {
   name: string | null;
   quantity: string;
   price: string | null;
-  market_value: string;
+  market_value: string | null;
   currency: string;
   as_of: string | null;
 }
@@ -257,6 +260,7 @@ export interface GoalUpdateInput {
 }
 
 export interface CashFlowPoint {
+  currency?: string;
   date: string;
   income: string;
   spending: string;
@@ -289,12 +293,14 @@ export interface PlanResponse {
 }
 
 export interface NetWorthResponse {
-  total: string;
+  total: string | null;
+  totals: Record<string, string | null>;
   currency: string;
-  accounts: { id: string; name: string; balance: string; type: string }[];
+  accounts: { id: string; name: string; balance: string | null; type: string; currency: string; provider?: string }[];
 }
 
 export interface NamedAmount {
+  currency?: string;
   name: string;
   amount: string;
   category_id?: string;
@@ -312,4 +318,27 @@ export interface ConversationResponse {
   id: string;
   household_id: string;
   title: string;
+}
+
+export interface SankeyNode {
+  id: string;
+  label: string;
+  kind: "income" | "deficit" | "hub" | "spending" | "surplus";
+  value: number;
+}
+
+export interface SankeyLink {
+  source: string;
+  target: string;
+  value: number;
+}
+
+export interface SankeyResponse {
+  days: number;
+  currency: string;
+  income_total: number;
+  spending_total: number;
+  net: number;
+  nodes: SankeyNode[];
+  links: SankeyLink[];
 }

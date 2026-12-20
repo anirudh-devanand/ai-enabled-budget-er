@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import logging
 from datetime import date, timedelta
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
@@ -21,6 +20,8 @@ from app.connections.provider import (
     ProviderError,
     ProviderSnapshot,
     ProviderTransaction,
+    currency_code,
+    decimal_or_none,
 )
 from app.core.config import get_settings
 
@@ -50,7 +51,7 @@ def _map_account_type(subtype: str | None, type_: str | None) -> str:
         return "chequing"
     if key in {"savings", "tfsa", "rrsp", "money market", "cd"}:
         return "savings"
-    if key in {"credit card", "credit", "paypal"} or (type_ or "").lower() == "credit":
+    if key in {"credit card", "credit"} or (type_ or "").lower() == "credit":
         return "credit"
     if key in {"loan", "mortgage"} or (type_ or "").lower() == "loan":
         return "loan"
@@ -100,6 +101,8 @@ class PlaidProvider:
 
     async def exchange_public_token(self, public_token: str) -> str:
         settings = get_settings()
+        if not settings.plaid_configured:
+            raise ProviderError("Plaid is not configured")
         data = await self._post(
             "/item/public_token/exchange",
             {
@@ -146,6 +149,8 @@ class PlaidProvider:
                 logger.warning("Could not resolve Plaid institution %s", inst_id)
 
         accounts_payload = await self._post("/accounts/get", auth)
+        if not accounts_payload.get("accounts"):
+            raise ProviderError("No bank accounts are ready. Try syncing again shortly.")
         end = date.today()
         start = end - timedelta(days=max(30, min(settings.plaid_days_of_transactions, 730)))
         tx_payload = await self._post(
@@ -160,7 +165,7 @@ class PlaidProvider:
         # Paginate if needed
         transactions = list(tx_payload.get("transactions") or [])
         total = int(tx_payload.get("total_transactions") or len(transactions))
-        while len(transactions) < total and len(transactions) < 2000:
+        while len(transactions) < total:
             more = await self._post(
                 "/transactions/get",
                 {
@@ -172,7 +177,7 @@ class PlaidProvider:
             )
             batch = more.get("transactions") or []
             if not batch:
-                break
+                raise ProviderError("Plaid returned an incomplete transaction history")
             transactions.extend(batch)
 
         return _parse_plaid_snapshot(
@@ -217,16 +222,20 @@ def _parse_plaid_snapshot(
     institution_name: str | None,
     request_id: str,
 ) -> ProviderSnapshot:
+    currencies = {
+        str(acc["account_id"]): currency_code((acc.get("balances") or {}).get("iso_currency_code"))
+        for acc in accounts if acc.get("account_id")
+    }
     by_account: dict[str, list[ProviderTransaction]] = {}
     for raw in transactions:
         account_id = raw.get("account_id")
         txn_id = raw.get("transaction_id")
-        if not account_id or not txn_id:
+        # Pending IDs change when a transaction posts. Import only settled
+        # transactions to avoid counting a purchase twice across refreshes.
+        if not account_id or not txn_id or raw.get("pending"):
             continue
-        try:
-            # Plaid: positive = money out. Ours: positive = money in.
-            amount = -Decimal(str(raw["amount"]))
-        except (KeyError, InvalidOperation):
+        amount = decimal_or_none(raw.get("amount"))
+        if amount is None:
             continue
         txn_date_raw = raw.get("date") or raw.get("authorized_date")
         if not txn_date_raw:
@@ -246,8 +255,11 @@ def _parse_plaid_snapshot(
                 external_id=_eid(str(txn_id)),
                 date=txn_date,
                 description=str(desc)[:500],
-                amount=amount,
-                currency=str(raw.get("iso_currency_code") or raw.get("unofficial_currency_code") or "CAD"),
+                amount=-amount,  # Plaid uses positive amounts for money out.
+                currency=currency_code(
+                    raw.get("iso_currency_code"),
+                    "XXX" if raw.get("unofficial_currency_code") else currencies.get(str(account_id), "XXX"),
+                ),
             )
         )
 
@@ -257,24 +269,19 @@ def _parse_plaid_snapshot(
         if not acc_id:
             continue
         balances = acc.get("balances") or {}
-        bal_raw = balances.get("current")
-        if bal_raw is None:
-            bal_raw = balances.get("available") or 0
-        try:
-            balance = Decimal(str(bal_raw))
-        except InvalidOperation:
-            balance = Decimal("0")
+        # Available credit is spending capacity, never an asset. Plaid reports
+        # outstanding credit and principal as positive amounts owed.
+        balance = decimal_or_none(balances.get("current"))
+        account_type = _map_account_type(acc.get("subtype"), acc.get("type"))
+        if balance is not None and account_type in {"credit", "loan"}:
+            balance = -balance
         mask = acc.get("mask")
         parsed_accounts.append(
             ProviderAccount(
                 external_id=_eid(str(acc_id)),
                 name=str(acc.get("name") or acc.get("official_name") or "Account")[:120],
-                type=_map_account_type(acc.get("subtype"), acc.get("type")),
-                currency=str(
-                    balances.get("iso_currency_code")
-                    or balances.get("unofficial_currency_code")
-                    or "CAD"
-                ),
+                type=account_type,
+                currency=currencies[str(acc_id)],
                 balance=balance,
                 masked_number=str(mask)[-4:] if mask else None,
                 transactions=by_account.get(str(acc_id), []),

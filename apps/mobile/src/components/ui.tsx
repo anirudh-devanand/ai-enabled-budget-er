@@ -132,14 +132,7 @@ export function CategoryIcon({ name }: { name?: string | null }) {
 export function PasswordStrength({ password }: { password: string }) {
   if (!password) return null;
   const { score, label, checks } = passwordScore(password);
-  const barColor =
-    score <= 1
-      ? colors.danger
-      : score === 2
-        ? "#c9811a"
-        : score === 3
-          ? colors.goldBright
-          : colors.goldDeep;
+  const barColor = score < 3 ? colors.warning : colors.accent;
 
   return (
     <View style={styles.meter}>
@@ -152,7 +145,7 @@ export function PasswordStrength({ password }: { password: string }) {
         ))}
       </View>
       <Text style={styles.meterLabel}>
-        Strength: <Text style={{ fontWeight: "700", color: colors.authText }}>{label}</Text>
+        Password strength is <Text style={{ fontWeight: "700", color: colors.text }}>{label.toLowerCase()}</Text>
       </Text>
       {checks.map((c) => (
         <Text key={c.id} style={[styles.check, c.ok && styles.checkOk]}>
@@ -165,9 +158,9 @@ export function PasswordStrength({ password }: { password: string }) {
 
 const styles = StyleSheet.create({
   icon: {
-    width: 44,
-    height: 44,
-    borderRadius: 14,
+    width: 37,
+    height: 37,
+    borderRadius: 12,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -177,9 +170,9 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 4,
     borderRadius: 999,
-    backgroundColor: colors.authBorder,
+    backgroundColor: colors.border,
   },
-  meterLabel: { color: colors.authMuted, fontSize: 12, marginBottom: 4 },
-  check: { color: colors.authMuted, fontSize: 12, marginTop: 2 },
-  checkOk: { color: colors.goldBright },
+  meterLabel: { color: colors.muted, fontSize: 14, marginBottom: 4 },
+  check: { color: colors.muted, fontSize: 14, marginTop: 2 },
+  checkOk: { color: colors.accent },
 });

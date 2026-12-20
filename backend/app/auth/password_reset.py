@@ -8,11 +8,11 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import HTTPException, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.account.email import email_configured, send_password_reset_link
-from app.auth.models import PasswordResetToken
+from app.auth.models import MfaLoginChallenge, PasswordResetToken
 from app.auth.oauth import origin_from_request
 from app.auth.schemas import PasswordResetConfirmRequest, PasswordResetRequestResponse
 from app.auth.security_events import record_security_event
@@ -114,20 +114,17 @@ async def request_password_reset(
     )
 
     base = _public_base_url(request)
-    reset_url = f"{base}/reset-password?token={plain}"
+    # Fragments stay in the browser and out of the web host's request logs.
+    reset_url = f"{base}/reset-password#token={plain}"
     settings = get_settings()
 
     if email_configured():
         sent = await send_password_reset_link(user.email, reset_url)
         if sent:
-            return PasswordResetRequestResponse(message=GENERIC_MESSAGE, delivery="email")
+            return PasswordResetRequestResponse(message=GENERIC_MESSAGE)
         logger.warning("Password reset email failed to send for user_id=%s", user.id)
 
-    if settings.env != "production":
-        logger.warning(
-            "Password reset (dev fallback — email not configured): %s",
-            reset_url,
-        )
+    if settings.env in {"development", "test"}:
         return PasswordResetRequestResponse(
             message=GENERIC_MESSAGE,
             delivery="dev_log",
@@ -148,7 +145,7 @@ async def confirm_password_reset(
     assert_password_strength(body.password)
     token_hash = hash_refresh_token(body.token.strip())
     result = await db.execute(
-        select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash)
+        select(PasswordResetToken).where(PasswordResetToken.token_hash == token_hash).with_for_update()
     )
     row = result.scalar_one_or_none()
     if row is None or row.consumed_at is not None:
@@ -174,6 +171,10 @@ async def confirm_password_reset(
 
     user.password_hash = hash_password(body.password)
     row.consumed_at = _utcnow()
+    await db.execute(
+        update(MfaLoginChallenge)
+        .where(MfaLoginChallenge.user_id == user.id, MfaLoginChallenge.consumed_at.is_(None))
+        .values(consumed_at=row.consumed_at)
+    )
     await db.flush()
     await revoke_all_sessions(db, user.id)
-    await db.commit()

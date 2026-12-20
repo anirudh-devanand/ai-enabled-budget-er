@@ -9,7 +9,6 @@ for a requestId via /Authorize, then pull accounts and transactions with
 import asyncio
 import logging
 from datetime import date
-from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
@@ -20,6 +19,8 @@ from app.connections.provider import (
     ProviderError,
     ProviderSnapshot,
     ProviderTransaction,
+    currency_code,
+    decimal_or_none,
 )
 
 logger = logging.getLogger(__name__)
@@ -93,23 +94,14 @@ class FlinksProvider:
         raise ProviderError("Flinks GetAccountsDetail timed out")
 
 
-def _decimal(value: Any) -> Decimal | None:
-    if value is None or value == "":
-        return None
-    try:
-        return Decimal(str(value))
-    except InvalidOperation:
-        return None
-
-
 def _parse_transaction(raw: dict[str, Any], currency: str) -> ProviderTransaction | None:
     external_id = raw.get("Id")
     raw_date = raw.get("Date")
     if not external_id or not raw_date:
         return None
-    credit = _decimal(raw.get("Credit"))
-    debit = _decimal(raw.get("Debit"))
-    if credit is not None:
+    credit = decimal_or_none(raw.get("Credit"))
+    debit = decimal_or_none(raw.get("Debit"))
+    if credit is not None and (credit or not debit):
         amount = credit
     elif debit is not None:
         amount = -debit
@@ -121,7 +113,7 @@ def _parse_transaction(raw: dict[str, Any], currency: str) -> ProviderTransactio
         description=str(raw.get("Description") or ""),
         amount=amount,
         currency=currency,
-        balance=_decimal(raw.get("Balance")),
+        balance=decimal_or_none(raw.get("Balance")),
     )
 
 
@@ -131,8 +123,8 @@ def _parse_snapshot(request_id: str, payload: dict[str, Any]) -> ProviderSnapsho
         external_id = raw.get("Id")
         if not external_id:
             continue
-        currency = str(raw.get("Currency") or "CAD")
-        balance = _decimal((raw.get("Balance") or {}).get("Current"))
+        currency = currency_code(raw.get("Currency"))
+        balance = decimal_or_none((raw.get("Balance") or {}).get("Current"))
         transactions = [
             parsed
             for t in raw.get("Transactions") or []
@@ -144,7 +136,7 @@ def _parse_snapshot(request_id: str, payload: dict[str, Any]) -> ProviderSnapsho
                 name=str(raw.get("Title") or raw.get("Category") or "Account"),
                 type=str(raw.get("Category") or "Unknown"),
                 currency=currency,
-                balance=balance if balance is not None else Decimal("0"),
+                balance=balance,
                 masked_number=str(raw.get("AccountNumber") or "")[-4:] or None,
                 transactions=transactions,
             )

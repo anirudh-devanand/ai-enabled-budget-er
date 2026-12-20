@@ -10,6 +10,7 @@ import type {
   DeleteConfirmRequest,
   DeleteRequestResponse,
   CashFlowPoint,
+  SankeyResponse,
   GoalCreateInput,
   GoalResponse,
   GoalUpdateInput,
@@ -130,7 +131,7 @@ export class WoneyClient {
     private baseUrl: string,
     private storage: TokenStorage = new MemoryTokenStorage(),
     /** Web: omit refresh from JSON; send credentials + X-Woney-Session: cookie */
-    private opts: { cookieSession?: boolean } = {},
+    private opts: { cookieSession?: boolean; timeoutMs?: number } = {},
   ) {}
 
   private async request<T>(
@@ -139,54 +140,81 @@ export class WoneyClient {
     body?: unknown,
     opts: { auth?: boolean; retried?: boolean } = {},
   ): Promise<T> {
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (this.opts.cookieSession) {
-      headers["X-Woney-Session"] = "cookie";
-    }
-    if (opts.auth) {
-      const token = this.storage.getAccessToken();
-      if (token) headers["Authorization"] = `Bearer ${token}`;
-    }
-    const resp = await fetch(`${this.baseUrl}${path}`, {
-      method,
-      headers,
-      credentials: "include",
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    if (resp.status === 401 && opts.auth && !opts.retried) {
-      const refreshed = await this.tryRefresh();
-      if (refreshed) return this.request<T>(method, path, body, { ...opts, retried: true });
-    }
-    if (!resp.ok) {
-      let detail = resp.statusText || `HTTP ${resp.status}`;
-      let data: unknown;
-      try {
-        data = await resp.json();
-        detail = formatApiDetail(data, detail);
-      } catch {
-        // non-JSON error body
+    const form = typeof FormData !== "undefined" && body instanceof FormData;
+    const headers: Record<string, string> = form ? {} : { "Content-Type": "application/json" };
+    if (this.opts.cookieSession) headers["X-Woney-Session"] = "cookie";
+    const token = opts.auth ? this.storage.getAccessToken() : null;
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const generation = this.session;
+    const controller = new AbortController();
+    const timeout = this.opts.timeoutMs ?? (path.startsWith("/v1/connections/") && method !== "GET" ? 90000 : 25000);
+    const timer = setTimeout(() => controller.abort(), timeout);
+    try {
+      const resp = await fetch(this.baseUrl.replace(/\/$/, "") + path, {
+        method, headers, signal: controller.signal, credentials: "include",
+        body: form ? body : body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (opts.auth && generation !== this.session) throw new ApiError(401, "Sign in again.");
+      if (resp.status === 401 && opts.auth && !opts.retried) {
+        clearTimeout(timer);
+        // Several views may encounter an expired token at once. Rotate once.
+        const changed = token !== this.storage.getAccessToken();
+        if ((changed && this.storage.getAccessToken()) || await this.tryRefresh()) {
+          if (generation !== this.session) throw new ApiError(401, "Sign in again.");
+          return this.request<T>(method, path, body, { ...opts, retried: true });
+        }
       }
-      throw new ApiError(resp.status, detail, data);
+      if (!resp.ok) {
+        const data: unknown = await resp.json().catch(() => undefined);
+        throw new ApiError(resp.status, formatApiDetail(data, resp.statusText || "HTTP " + resp.status), data);
+      }
+      if (resp.status === 204) return undefined as T;
+      return await resp.json() as T;
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new ApiError(408, method === "GET" ? "Read timed out" : "Outcome unknown");
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-    if (resp.status === 204) return undefined as T;
-    return (await resp.json()) as T;
   }
 
-  private async tryRefresh(): Promise<boolean> {
+  private session = 0;
+  private refreshing: Promise<boolean> | undefined;
+
+  private tryRefresh(): Promise<boolean> {
+    if (!this.refreshing) {
+      const pending = this.rotate().finally(() => {
+        if (this.refreshing === pending) this.refreshing = undefined;
+      });
+      this.refreshing = pending;
+    }
+    return this.refreshing;
+  }
+
+  private async rotate(): Promise<boolean> {
+    const generation = this.session;
     const refreshToken = this.storage.getRefreshToken();
+    if (!refreshToken && !this.opts.cookieSession) return false;
     try {
-      // Mobile: send body refresh. Web: empty body + HttpOnly cookie (credentials include).
       const pair = await this.request<TokenPair>(
-        "POST",
-        "/v1/auth/refresh",
-        refreshToken ? { refresh_token: refreshToken } : {},
+        "POST", "/v1/auth/refresh", refreshToken ? { refresh_token: refreshToken } : {},
       );
+      if (generation !== this.session) return false;
       this.storage.setTokens(pair);
       return true;
-    } catch {
-      this.storage.clear();
+    } catch (error) {
+      if (!(error instanceof ApiError) || ![401, 403].includes(error.status)) throw error;
+      if (generation === this.session) this.storage.clear();
       return false;
     }
+  }
+
+  private startSession(tokens: TokenPair) {
+    this.session++;
+    this.refreshing = undefined;
+    this.storage.setTokens(tokens);
   }
 
   // --- auth ---
@@ -204,7 +232,7 @@ export class WoneyClient {
       email,
       password,
     });
-    if ("access_token" in result) this.storage.setTokens(result);
+    if ("access_token" in result) this.startSession(result);
     return result;
   }
 
@@ -213,7 +241,7 @@ export class WoneyClient {
       challenge_token: challengeToken,
       code,
     });
-    this.storage.setTokens(pair);
+    this.startSession(pair);
     return pair;
   }
 
@@ -237,6 +265,8 @@ export class WoneyClient {
   }
 
   async logout(): Promise<void> {
+    this.session++;
+    this.refreshing = undefined;
     const refreshToken = this.storage.getRefreshToken();
     await this.request<void>(
       "POST",
@@ -298,8 +328,13 @@ export class WoneyClient {
     return result;
   }
 
-  listOAuthProviders() {
-    return this.request<{ providers: OAuthProvider[] }>("GET", "/v1/auth/oauth/providers");
+  async listOAuthProviders() {
+    const response = await this.request<{ providers: OAuthProvider[] }>("GET", "/v1/auth/oauth/providers");
+    if (!Array.isArray(response?.providers) || response.providers.some(p =>
+      !p || typeof p.id !== "string" || typeof p.name !== "string" ||
+      typeof p.enabled !== "boolean" || (p.enabled && typeof p.auth_url !== "string")
+    )) throw new ApiError(502, "Sign-in providers unavailable");
+    return response;
   }
 
   requestPasswordReset(email: string) {
@@ -338,7 +373,7 @@ export class WoneyClient {
         ...(state ? { state } : {}),
       },
     );
-    if ("access_token" in result) this.storage.setTokens(result);
+    if ("access_token" in result) this.startSession(result);
     return result;
   }
 
@@ -460,38 +495,9 @@ export class WoneyClient {
     if (input.institutionName) form.append("institution_name", input.institutionName);
     form.append("file", input.file, input.fileName ?? "statement.csv");
 
-    const headers: Record<string, string> = {};
-    if (this.opts.cookieSession) {
-      headers["X-Woney-Session"] = "cookie";
-    }
-    const token = this.storage.getAccessToken();
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-
-    const resp = await fetch(`${this.baseUrl}/v1/connections/import`, {
-      method: "POST",
-      headers,
-      credentials: "include",
-      body: form,
-    });
-    if (resp.status === 401) {
-      const refreshed = await this.tryRefresh();
-      if (refreshed) return this.importCsvStatement(input);
-    }
-    if (!resp.ok) {
-      let detail = resp.statusText || `HTTP ${resp.status}`;
-      let data: unknown;
-      try {
-        data = await resp.json();
-        detail = formatApiDetail(data, detail);
-      } catch {
-        // ignore
-      }
-      throw new ApiError(resp.status, detail, data);
-    }
-    return (await resp.json()) as {
-      connection: ConnectionResponse;
-      imported_transactions: number;
-    };
+    return this.request<{ connection: ConnectionResponse; imported_transactions: number }>(
+      "POST", "/v1/connections/import", form, { auth: true },
+    );
   }
 
   syncConnection(connectionId: string) {
@@ -614,13 +620,14 @@ export class WoneyClient {
 
   // --- budgets & metrics ---
 
-  createBudget(householdId: string, opts?: { propose?: boolean; name?: string }) {
+  createBudget(householdId: string, opts?: { propose?: boolean; name?: string; currency?: string }) {
     return this.request<BudgetResponse>(
       "POST",
       "/v1/budgets/",
       {
         household_id: householdId,
         name: opts?.name ?? "Monthly budget",
+        currency: opts?.currency ?? "CAD",
         propose_from_history: opts?.propose ?? false,
       },
       { auth: true },
@@ -642,46 +649,60 @@ export class WoneyClient {
     });
   }
 
-  getNetWorth(householdId: string) {
+  getNetWorth(householdId: string, currency = "CAD") {
     return this.request<NetWorthResponse>(
       "GET",
-      `/v1/metrics/net-worth?household_id=${householdId}`,
+      `/v1/metrics/net-worth?household_id=${householdId}&currency=${encodeURIComponent(currency)}`,
       undefined,
       { auth: true },
     );
   }
 
-  getSpendingByCategory(householdId: string, days = 30) {
+  getSpendingByCategory(householdId: string, days = 30, currency = "CAD") {
     return this.request<NamedAmount[]>(
       "GET",
-      `/v1/metrics/spending-by-category?household_id=${householdId}&days=${days}`,
+      `/v1/metrics/spending-by-category?household_id=${householdId}&days=${days}&currency=${encodeURIComponent(currency)}`,
       undefined,
       { auth: true },
     );
   }
 
-  getIncomeByCategory(householdId: string, days = 30) {
+  getIncomeByCategory(householdId: string, days = 30, currency = "CAD") {
     return this.request<NamedAmount[]>(
       "GET",
-      `/v1/metrics/income-by-category?household_id=${householdId}&days=${days}`,
+      `/v1/metrics/income-by-category?household_id=${householdId}&days=${days}&currency=${encodeURIComponent(currency)}`,
       undefined,
       { auth: true },
     );
   }
 
-  getCashFlow(householdId: string, days = 90) {
+  getCashFlow(householdId: string, days = 90, currency = "CAD") {
     return this.request<CashFlowPoint[]>(
       "GET",
-      `/v1/metrics/cash-flow?household_id=${householdId}&days=${days}`,
+      `/v1/metrics/cash-flow?household_id=${householdId}&days=${days}&currency=${encodeURIComponent(currency)}`,
       undefined,
       { auth: true },
     );
   }
 
-  getPeriodSummary(householdId: string, days = 30) {
+  async getSankey(householdId: string, days = 30, currency = "CAD") {
+    const data = await this.request<SankeyResponse>(
+      "GET",
+      `/v1/metrics/sankey?household_id=${encodeURIComponent(householdId)}&days=${days}&currency=${encodeURIComponent(currency)}`,
+      undefined,
+      { auth: true },
+    );
+    if (data.currency !== currency || data.days !== days || !Array.isArray(data.nodes) ||
+        !Array.isArray(data.links) || data.nodes.some(n => !Number.isFinite(n.value) || n.value <= 0)) {
+      throw new Error("Cash flow data does not match this report.");
+    }
+    return data;
+  }
+
+  getPeriodSummary(householdId: string, days = 30, currency = "CAD") {
     return this.request<PeriodSummary>(
       "GET",
-      `/v1/metrics/period-summary?household_id=${householdId}&days=${days}`,
+      `/v1/metrics/period-summary?household_id=${householdId}&days=${days}&currency=${encodeURIComponent(currency)}`,
       undefined,
       { auth: true },
     );
@@ -759,6 +780,12 @@ export class WoneyClient {
       "/v1/assistant/conversations",
       { household_id: householdId },
       { auth: true },
+    );
+  }
+
+  listChat(conversationId: string) {
+    return this.request<MessageResponse[]>(
+      "GET", `/v1/assistant/conversations/${conversationId}/messages`, undefined, { auth: true },
     );
   }
 

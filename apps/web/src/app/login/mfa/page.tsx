@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { MfaChallengeResponse } from "@woney/api-client";
 import { AuthBrand } from "@/components/AuthBrand";
 import { AuthAlert, FadeIn } from "@/components/MotionEnter";
 import { OtpInput } from "@/components/OtpInput";
 import { WoneyLoader } from "@/components/WoneyLoader";
+import { afterSignIn } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
 import { kickoffBankSync } from "@/lib/bankSync";
 import { authErrorMessage } from "@/lib/errors";
@@ -16,7 +17,7 @@ import {
   isMfaChallengeExpiredError,
   loginWithMfaTimeoutHref,
   MFA_TIMEOUT_MESSAGE,
-  resolveMfaChallenge,
+  readMfaChallenge,
   resolveMfaExpiresAtMs,
   storeMfaChallenge,
 } from "@/lib/mfaChallenge";
@@ -33,7 +34,6 @@ function formatRemaining(totalSeconds: number): string {
 
 function MfaInner() {
   const router = useRouter();
-  const params = useSearchParams();
   const [challenge, setChallenge] = useState<MfaChallengeResponse | null>(null);
   const [expiresAtMs, setExpiresAtMs] = useState<number | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
@@ -59,14 +59,9 @@ function MfaInner() {
 
   useEffect(() => {
     // Resolve once per mount from URL (durable) and/or sessionStorage.
-    // Keep `?challenge=` in the URL until verify succeeds — stripping early
-    // breaks private mode / Strict Mode remounts when storage is unavailable.
     if (bootstrapped.current) return;
     bootstrapped.current = true;
-
-    const fromWindow =
-      typeof window !== "undefined" ? new URLSearchParams(window.location.search) : params;
-    const parsed = resolveMfaChallenge(fromWindow) ?? resolveMfaChallenge(params);
+    const parsed = readMfaChallenge();
     if (!parsed) {
       router.replace("/login");
       return;
@@ -82,7 +77,7 @@ function MfaInner() {
     setExpiresAtMs(expires);
     setUseAuthenticator(parsed.primary_method === "totp");
     setReady(true);
-  }, [params, router]);
+  }, [router]);
 
   useEffect(() => {
     if (expiresAtMs == null) return;
@@ -127,7 +122,7 @@ function MfaInner() {
         await api.verifyMfa(challenge.challenge_token, trimmed);
         clearMfaChallenge();
         kickoffBankSync();
-        router.replace("/dashboard");
+        router.replace(afterSignIn());
       } catch (err) {
         const message = authErrorMessage(err, "Could not verify code.");
         if (isMfaChallengeExpiredError(message)) {

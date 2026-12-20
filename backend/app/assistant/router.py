@@ -57,12 +57,14 @@ async def send_message(
     convo = await service.get_conversation_for_user(db, conversation_id, user.id)
     if convo is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Conversation not found")
+    if not body.message.strip():
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a question.")
     try:
-        return await service.chat(db, convo, body.message)
+        return await service.chat(db, convo, body.message.strip())
     except Exception as exc:
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Assistant could not reply: {exc}",
+            detail="The assistant could not reply. Try again.",
         ) from exc
 
 

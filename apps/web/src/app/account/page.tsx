@@ -44,6 +44,7 @@ type DeleteStep = "idle" | "confirm";
 export default function AccountPage() {
   const router = useRouter();
   const reduceMotion = useReducedMotion();
+  const [loadError, setLoadError] = useState("");
   const [user, setUser] = useState<UserResponse | null>(null);
   const [householdId, setHouseholdId] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
@@ -108,11 +109,16 @@ export default function AccountPage() {
     }
   }, []);
 
-  useEffect(() => {
-    load().catch((err) => {
+  const refreshAccount = useCallback(async () => {
+    setLoadError("");
+    try { await load(); }
+    catch (err) {
       if (isUnauthorized(err)) router.replace("/login");
-    });
+      else setLoadError(userFacingError(err, "We couldn’t load your account."));
+    }
   }, [load, router]);
+
+  useEffect(() => { void refreshAccount(); }, [refreshAccount]);
 
   async function saveProfile() {
     setBusy(true);
@@ -315,8 +321,8 @@ export default function AccountPage() {
 
   if (!user) {
     return (
-      <AppShell onRefresh={load}>
-        <AccountSkeleton />
+      <AppShell onRefresh={refreshAccount}>
+        {loadError ? <p className="error" role="alert">{loadError} <button className="btn btn-ghost" onClick={refreshAccount}>Try again</button></p> : <AccountSkeleton />}
       </AppShell>
     );
   }
@@ -330,7 +336,8 @@ export default function AccountPage() {
         : "Confirmation code";
 
   return (
-    <AppShell householdId={householdId} onRefresh={load}>
+    <AppShell householdId={householdId} onRefresh={refreshAccount}>
+      {loadError && <p className="error" role="alert">{loadError} <button className="btn btn-ghost" onClick={refreshAccount}>Try again</button></p>}
       <FadeIn>
       <div className="page-header">
         <div>

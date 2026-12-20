@@ -1,179 +1,108 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import type { BudgetDetailResponse, NamedAmount } from "@woney/api-client";
-import { ApiError } from "@woney/api-client";
+import { useCallback, useState } from "react";
+import { Text, View } from "react-native";
 import { api } from "../api";
+import { Action, Choice, Notice, Page, Progress, ui } from "../components/Ledger";
 import { CategoryIcon } from "../components/ui";
+import { dayLabel } from "../mobile";
 import { colors, money } from "../theme";
+import { failure, useAction, useData } from "./data";
 
-export function BudgetsScreen() {
-  const [budget, setBudget] = useState<BudgetDetailResponse | null>(null);
-  const [spending, setSpending] = useState<NamedAmount[]>([]);
-  const [catNames, setCatNames] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [householdId, setHouseholdId] = useState<string | null>(null);
+export function BudgetsScreen({ householdId }: { householdId: string }) {
+  const [currency, setCurrency] = useState("CAD");
+  const [selected, setSelected] = useState("");
+  const [notice, setNotice] = useState("");
+  const create = useAction();
+  const resource = useData(useCallback(async () => {
+    const [all, spending, categories] = await Promise.all([
+      api.listBudgets(householdId),
+      api.getSpendingByCategory(householdId, 30, currency),
+      api.listCategories(householdId),
+    ]);
+    const budgets = all.filter((b) => b.currency === currency).reverse();
+    const current = budgets.find((b) => b.id === selected) ?? budgets[0];
+    const budget = current ? await api.getBudget(current.id) : undefined;
+    return {
+      budget, budgets, spending,
+      currencies: [...new Set(["CAD", "USD", ...all.map((b) => b.currency)])],
+      categories: Object.fromEntries(categories.map((c) => [c.id, c.name])),
+    };
+  }, [householdId, currency, selected]), `${currency}/${selected}`);
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const households = await api.listHouseholds();
-      const id = households[0]?.id ?? null;
-      setHouseholdId(id);
-      if (!id) {
-        setBudget(null);
-        return;
-      }
-      const [list, cats, allCats] = await Promise.all([
-        api.listBudgets(id),
-        api.getSpendingByCategory(id, 30),
-        api.listCategories(),
-      ]);
-      setSpending(cats);
-      setCatNames(Object.fromEntries(allCats.map((c) => [c.id, c.name])));
-      if (list[0]) setBudget(await api.getBudget(list[0].id));
-      else setBudget(null);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to load");
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  async function propose() {
-    if (!householdId) return;
-    setBusy(true);
-    try {
-      const created = await api.createBudget(householdId, {
-        propose: true,
-        name: "Monthly budget",
-      });
-      setBudget(await api.getBudget(created.id));
-    } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not create budget");
-    } finally {
-      setBusy(false);
-    }
+  function propose() {
+    if (!resource.data || resource.busy || resource.error) return;
+    setNotice("");
+    void create.run("propose", async () => {
+      const result = await api.createBudget(householdId, { propose: true, name: "Monthly budget", currency });
+      setNotice("Budget created from the last 90 days of spending.");
+      setSelected(result.id);
+    }, (error) => {
+      void resource.refresh();
+      return failure(error, "This budget couldn’t be created. Check your spending history.", true);
+    });
   }
 
+  const { budget, budgets = [], currencies = ["CAD", "USD"], categories, spending } = resource.data ?? {};
   return (
-    <ScrollView
-      style={styles.root}
-      contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={busy} onRefresh={load} tintColor={colors.accent} />}
-    >
-      <Text style={styles.h1}>Budgets</Text>
-      <Text style={styles.lede}>Targets from your real spending history.</Text>
-      <Pressable style={styles.button} onPress={propose} disabled={busy || !householdId}>
-        <Text style={styles.buttonText}>Propose from history</Text>
-      </Pressable>
-
+    <Page title="Budgets" subtitle="Compare monthly targets with spending in the same currency."
+      resource={resource} blocked={create.busy}>
+      <View style={ui.row}>
+        {currencies.map((code) => <Choice label={code} key={code} selected={currency === code}
+          disabled={create.busy} onPress={() => {
+            setCurrency(code);
+            setSelected("");
+            create.setError("");
+            setNotice("");
+          }} />)}
+      </View>
+      {budgets.length > 1 && <View style={ui.row}>
+        {budgets.map((b, i) => (
+          <Choice key={b.id} label={`${b.name} (${budgets.length - i})`} selected={b.id === budget?.id}
+            onPress={() => { setSelected(b.id); setNotice(""); }} disabled={create.busy} />
+        ))}
+      </View>}
+      <Notice info message={notice} />
+      <Notice message={create.error} />
       {budget && (
-        <Text style={styles.meta}>
-          {budget.name} · {budget.mode}
-          {budget.period_start ? ` · ${budget.period_start} → ${budget.period_end}` : ""}
-        </Text>
-      )}
-
-      {budget && (
-        <View style={styles.list}>
-          {budget.categories.map((c) => {
-            const name = catNames[c.category_id] ?? "Category";
-            const over = Number(c.remaining) < 0;
-            return (
-              <View style={styles.row} key={c.category_id}>
-                <CategoryIcon name={name} />
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.title}>{name}</Text>
-                  <Text style={styles.muted}>
-                    {money(c.actual)} of {money(c.target)}
-                  </Text>
-                </View>
-                <Text style={[styles.badge, over && styles.badgeWarn]}>
-                  {over ? "Over" : `${money(c.remaining)} left`}
-                </Text>
-              </View>
-            );
-          })}
+        <View style={{ gap: 7 }}>
+          <Text style={ui.heading} accessibilityRole="header">{budget.name}</Text>
+          {budget.period_start && budget.period_end &&
+            <Text style={ui.detail}>{dayLabel(budget.period_start)} to {dayLabel(budget.period_end)}</Text>}
+          {budget.categories.length ? (
+            <View style={ui.paper}>
+              {budget.categories.map((c) => {
+                const name = categories?.[c.category_id] ?? "Category";
+                const over = Number(c.remaining) < 0;
+                const percent = Number(c.target) > 0 ? Number(c.actual) / Number(c.target) * 100 : over ? 100 : 0;
+                return (
+                  <View style={ui.entry} key={c.category_id}>
+                    <View style={ui.between}>
+                      <Text style={ui.title}>{name}</Text>
+                      <Text style={[ui.amount, over && { color: colors.danger }]}>
+                        {money(Math.abs(Number(c.remaining)), currency)} {over ? "over" : "left"}
+                      </Text>
+                    </View>
+                    <Progress value={percent} label={name} danger={over} />
+                    <Text style={ui.detail}>{money(c.actual, currency)} of {money(c.target, currency)}</Text>
+                  </View>
+                );
+              })}
+            </View>
+          ) : <Text style={ui.detail}>This budget has no targets. Add categorized spending before creating a new one.</Text>}
         </View>
       )}
-
-      {!budget && !busy && (
-        <Text style={styles.muted}>No budgets yet — propose one from recent spending.</Text>
-      )}
-
-      <Text style={styles.h2}>Spending · 30 days</Text>
-      <View style={styles.list}>
-        {spending.map((s) => (
-          <View style={styles.row} key={s.name}>
+      {!budget && <Text style={ui.body}>No budget in {currency} yet. Use the last 90 days of spending to set monthly targets.</Text>}
+      <Action label={budget ? "Create another budget from history" : "Create budget from history"}
+        onPress={propose} secondary={!!budget} busy={create.busy} disabled={resource.busy || !!resource.error} />
+      <Text style={ui.heading} accessibilityRole="header">Spending in the last 30 days</Text>
+      {spending?.length ? (
+        <View style={ui.paper}>{spending.map((s) => (
+          <View style={[ui.entry, ui.row]} key={s.category_id ?? s.name}>
             <CategoryIcon name={s.name} />
-            <Text style={[styles.title, { flex: 1 }]}>{s.name}</Text>
-            <Text style={styles.amount}>{money(s.amount)}</Text>
+            <Text style={[ui.title, { flexGrow: 1, flexBasis: 97 }]}>{s.name}</Text>
+            <Text style={[ui.amount, { marginLeft: "auto" }]}>{money(s.amount, currency)}</Text>
           </View>
-        ))}
-      </View>
-      {error && <Text style={styles.error}>{error}</Text>}
-      {busy && !budget && <ActivityIndicator color={colors.accent} />}
-    </ScrollView>
+        ))}</View>
+      ) : <Text style={ui.detail}>No spending in {currency} during this period.</Text>}
+    </Page>
   );
 }
-
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: 16, paddingBottom: 40 },
-  h1: { color: colors.text, fontSize: 26, fontWeight: "700", letterSpacing: -0.4 },
-  lede: { color: colors.muted, marginBottom: 14, marginTop: 2 },
-  h2: { color: colors.text, fontSize: 16, fontWeight: "700", marginTop: 22, marginBottom: 10 },
-  meta: { color: colors.muted, marginBottom: 10, fontSize: 13 },
-  list: {
-    backgroundColor: colors.card,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: "hidden",
-    marginBottom: 8,
-  },
-  row: {
-    flexDirection: "row",
-    gap: 12,
-    alignItems: "center",
-    padding: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
-  title: { color: colors.text, fontWeight: "600" },
-  muted: { color: colors.muted, marginTop: 2, fontSize: 12 },
-  amount: { color: colors.text, fontWeight: "700" },
-  badge: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: colors.accent,
-    backgroundColor: colors.accentSoft,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-    overflow: "hidden",
-  },
-  badgeWarn: { color: "#9a5b00", backgroundColor: "#fff4e5" },
-  button: {
-    backgroundColor: colors.accent,
-    borderRadius: 999,
-    paddingVertical: 14,
-    alignItems: "center",
-    marginBottom: 14,
-  },
-  buttonText: { color: "#1a1814", fontWeight: "700" },
-  error: { color: colors.danger, marginTop: 12 },
-});

@@ -1,21 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { Suspense, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AuthBrand } from "@/components/AuthBrand";
 import { AuthAlert, ENTER_EASE, FadeIn } from "@/components/MotionEnter";
 import { PasswordStrength } from "@/components/ui";
 import { api } from "@/lib/api";
-import { authErrorMessage } from "@/lib/errors";
+import { authErrorMessage, getApiStatus } from "@/lib/errors";
 import { passwordScore } from "@/lib/ui";
 
-function ResetPasswordInner() {
+export default function ResetPasswordPage() {
   const router = useRouter();
-  const params = useSearchParams();
   const reduce = useReducedMotion();
-  const token = (params.get("token") || "").trim();
+  const [token, setToken] = useState<string | null>(null);
+  const saving = useRef(false);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -23,8 +23,27 @@ function ResetPasswordInner() {
   const [done, setDone] = useState(false);
   const strength = useMemo(() => passwordScore(password), [password]);
 
+  useEffect(() => {
+    // Keep the link in component memory only. Strict Mode can run this effect
+    // again after the first pass has cleared the address bar.
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const legacy = new URLSearchParams(window.location.search);
+    const incoming = (fragment.get("token") || legacy.get("token") || "").trim();
+    setToken((existing) => existing ?? incoming);
+    if (incoming) {
+      history.replaceState(history.state, "", window.location.pathname);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!done) return;
+    const timer = window.setTimeout(() => router.replace("/login"), 1600);
+    return () => window.clearTimeout(timer);
+  }, [done, router]);
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (saving.current || done) return;
     setError(null);
     if (!token) {
       setError("This reset link is missing a token. Request a new one from the sign-in page.");
@@ -38,14 +57,25 @@ function ResetPasswordInner() {
       setError("Passwords do not match.");
       return;
     }
+    saving.current = true;
     setBusy(true);
     try {
       await api.confirmPasswordReset(token, password);
+      setToken("");
+      setPassword("");
+      setConfirm("");
       setDone(true);
-      setTimeout(() => router.replace("/login"), 1600);
     } catch (err) {
-      setError(authErrorMessage(err, "Could not reset password."));
+      const status = getApiStatus(err);
+      if (status === 408 || !status) {
+        setError("We couldn’t confirm the update. Try signing in with your new password first.");
+      } else if (status === 400) {
+        setError("Check that your password is strong and this link is still valid. Request a new link if needed.");
+      } else {
+        setError(authErrorMessage(err, "Could not reset password."));
+      }
     } finally {
+      saving.current = false;
       setBusy(false);
     }
   }
@@ -71,9 +101,9 @@ function ResetPasswordInner() {
                 <p className="sub">
                   {done
                     ? "You’re all set. Redirecting you to sign in…"
-                    : token
+                    : token === null ? "Opening your link…" : token
                       ? "Enter a new password for your account."
-                      : "This link is incomplete."}
+                      : "Reopen the link from your email or request a new one."}
                 </p>
                 {!done && token && (
                   <form onSubmit={submit}>
@@ -85,8 +115,9 @@ function ResetPasswordInner() {
                         type="password"
                         autoComplete="new-password"
                         minLength={10}
+                        maxLength={128}
                         value={password}
-                        onChange={(e) => setPassword(e.target.value)}
+                        onChange={(e) => { setPassword(e.target.value); setError(null); }}
                         required
                         autoFocus
                       />
@@ -100,8 +131,9 @@ function ResetPasswordInner() {
                         type="password"
                         autoComplete="new-password"
                         minLength={10}
+                        maxLength={128}
                         value={confirm}
-                        onChange={(e) => setConfirm(e.target.value)}
+                        onChange={(e) => { setConfirm(e.target.value); setError(null); }}
                         required
                       />
                     </div>
@@ -125,13 +157,5 @@ function ResetPasswordInner() {
         </section>
       </div>
     </main>
-  );
-}
-
-export default function ResetPasswordPage() {
-  return (
-    <Suspense>
-      <ResetPasswordInner />
-    </Suspense>
   );
 }

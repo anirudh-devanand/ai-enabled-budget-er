@@ -7,6 +7,7 @@ import { isMfaChallenge, type OAuthProvider } from "@woney/api-client";
 import { AuthBrand } from "@/components/AuthBrand";
 import { AuthAlert, FadeIn } from "@/components/MotionEnter";
 import { SsoButtons } from "@/components/SsoButtons";
+import { afterSignIn } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
 import { kickoffBankSync } from "@/lib/bankSync";
 import { authErrorMessage, sanitizeUserMessage } from "@/lib/errors";
@@ -50,6 +51,7 @@ function LoginInner() {
 
   async function submitLogin(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
     setError(null);
     setBusy(true);
     try {
@@ -59,7 +61,7 @@ function LoginInner() {
         router.replace(mfaChallengeHref(result));
       } else {
         kickoffBankSync();
-        router.replace("/dashboard");
+        router.replace(afterSignIn());
       }
     } catch (err) {
       setError(authErrorMessage(err, "Invalid email or password."));
@@ -72,8 +74,8 @@ function LoginInner() {
     <main className="auth">
       <div className="auth-shell">
         <AuthBrand
-          headline="Money that feels calm."
-          lede="Clear categories, live Canadian bank sync, and a planner that never invents the math."
+          headline="Your money, in clear view."
+          lede="Review recent spending and check in on your goals."
         />
         <section className="auth-panel">
           <FadeIn y={10} className="auth-card">

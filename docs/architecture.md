@@ -9,7 +9,7 @@ planner.
 ```
 ai-enabled-budget-er/
   apps/
-    web/            Next.js app (full product, not a marketing page)
+    web/            Next.js public website and signed-in app
     mobile/         Expo React Native app (iOS + Android)
   packages/
     api-client/     shared TypeScript API client used by web and mobile
@@ -19,7 +19,7 @@ ai-enabled-budget-er/
       auth/         registration, login, tokens, MFA
       users/        user profile endpoints
       households/   household + membership endpoints
-      connections/  Flinks provider, bank connections, accounts, transactions
+      connections/  Plaid, SnapTrade, demo, statement imports and legacy Flinks
       enrichment/   categorization cascade: normalizer, rules, corrections
     alembic/        migrations
     tests/
@@ -35,13 +35,11 @@ ai-enabled-budget-er/
   .github/workflows/ci.yml
 ```
 
-The backend is a modular monolith: one deployable, organized by domain so a domain can be split
-into its own service later without a rewrite. Domains shipped: `auth`, `users`, `households`,
+The backend is a modular monolith. Its domains include `auth`, `users`, `households`,
 `connections`, `enrichment`, `budgets`, `metrics`, `planner`, `assistant`, `notifications`.
 ## Entity-relationship diagram
 
-Tables through slice 2 exist with full column detail below; the remaining entities are planned
-and shown for direction.
+This diagram shows core relationships. See [migrations](../backend/alembic/versions/) for the current database schema, including brokerage holdings and balance verification.
 
 ```mermaid
 erDiagram
@@ -128,59 +126,26 @@ erDiagram
     }
 ```
 
-Built tables: `users`, `auth_sessions`, `households`, `household_members` (slice 1);
-`bank_connections`, `accounts`, `transactions` (slice 2); `categories`, `merchants`,
-`transaction_enrichments`, `category_rules` (slice 3). Registering a user creates a personal
-household with an `owner` membership; shared households and invitations come with the
-household-sharing slice.
+Registering a user creates a personal household with an owner membership. Inviting existing users is supported by the API.
 
-## Categorization cascade
+## Categorization
 
-Every synced transaction gets a `transaction_enrichments` row recording which stage resolved
-it and at what confidence: per-household **user rules** (exact match on the normalized
-descriptor, created from corrections) -> **global rules** (regex table of Canadian merchants
-and bank patterns) -> **unresolved** (`needs_review`, surfaced in the UI for a one-tap fix).
-Corrections upsert a durable household rule and re-apply to matching history, so the same
-descriptor is never miscategorized twice. Raw descriptors never render in the UI - unresolved
-rows fall back to a prettified name. Details in [ADR 0006](adr/0006-enrichment-cascade.md).
+A correction creates a household rule for matching transactions. Built-in merchant rules, similarity matching and optional model enrichment cover additional descriptions. When a transaction needs review, the customer can correct the name or category in Activity. See [the original categorization design](adr/0006-enrichment-cascade.md).
 
-## Bank sync flow (Flinks)
+## Connections
 
-1. Web/mobile embeds the Flinks Connect iframe; the user picks their institution (Neo, EQ,
-   big-five, etc.), logs in, and consents.
-2. The widget's `REDIRECT` postMessage event delivers a `loginId`; the client POSTs it to
-   `/v1/connections/`.
-3. The backend encrypts and stores the `loginId`, exchanges it for a `requestId` via
-   `/Authorize`, then pulls accounts + up to 365 days of transactions with `/GetAccountsDetail`
-   (polling the async variant on 202).
-4. Accounts and transactions upsert idempotently on `external_id`; `POST
-   /v1/connections/{id}/sync` re-pulls on demand. Debits/credits normalize to signed amounts.
+The mobile app opens the matching Connect tab in a web browser. Sign-in preserves the selected method. The user completes authorization in the browser, then returns to mobile to refresh.
 
-See [ADR 0005](adr/0005-flinks-over-plaid.md) for why Flinks over Plaid.
+1. **Banks** use Plaid Link. The API exchanges a public token and stores the provider credentials encrypted. A sync reads account balances and transaction pages. If the institution requires fresh consent the client offers reconnection.
+2. **Brokerages** use the read-only SnapTrade portal. Woney verifies the return, records the connected accounts and refreshes positions. A verified provider total takes precedence. If absent, the fallback requires complete same-currency cash and positions.
+3. **CSV** accepts signed amounts or debit and credit columns. A statement has a selected currency and no verified account balance. A demo connection creates synthetic history for testing. Flinks remains a legacy adapter.
 
-## Auth flow
+Home groups visible balances by currency. The API returns a missing total if a required balance is absent. Cash-flow, budgeting and planning queries filter by currency and exclude SnapTrade activity. For details on the transition see [release instructions](deploy.md).
 
-- Register with email + password (argon2id hash).
-- Login returns a short-lived JWT access token (15 min) and an opaque refresh token. Refresh
-  tokens are stored server-side as SHA-256 hashes in `auth_sessions` and rotate on every use.
-- If MFA is enabled, login instead returns a 5-minute MFA challenge token; the client exchanges
-  it plus a TOTP code for the real token pair.
-- Logout revokes the presented session; logout-all revokes every session for the user.
+## Authentication
 
-See [ADR 0003](adr/0003-token-strategy.md) and [ADR 0004](adr/0004-mfa.md).
+Email registration uses Argon2id password hashes. Configured OAuth providers use stable provider identities. An existing account requires its original sign-in method. Login can require an email code or enrolled authenticator. A successful challenge issues a short-lived access token and a rotating refresh session. Web refresh uses an HttpOnly cookie. Mobile uses device storage. Sign-out revokes the presented session.
 
-## Planned ADRs
+## Further reading
 
-Written now:
-
-- 0001 - monorepo and platform stack
-- 0002 - modular monolith backend
-- 0003 - access/refresh token strategy
-- 0004 - MFA: TOTP first, passkeys next
-- 0005 - Flinks over Plaid for bank aggregation
-- 0006 - enrichment cascade design
-
-Expected as the build progresses:
-- Embedding store and model choice for merchant matching (slice 4)
-- Chart DSL for assistant-embedded visualizations (slice 6)
-- Deterministic projection engine for the planner (slice 7)
+The [decision records](adr/) describe earlier choices, including the original Flinks integration. Current behavior is reflected in the API, database migrations and [tests](../backend/tests). See [assistant data handling](assistant-privacy.md) for household scoping and external model use.

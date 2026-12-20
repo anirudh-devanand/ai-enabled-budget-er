@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.account.email import email_configured
 from app.auth import service
 from app.auth.cookies import (
     clear_refresh_cookie,
@@ -30,13 +31,12 @@ from app.auth.schemas import (
     TokenPair,
 )
 from app.auth.security_events import record_security_event
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.core.rate_limit import check_rate_limit
 from app.core.security import (
-    MFA_CHALLENGE_TOKEN,
     assert_password_strength,
-    decode_token,
     hash_password,
     verify_password,
 )
@@ -66,6 +66,16 @@ async def _issue_and_set_cookie(
     return TokenPair(**public_token_pair(request, pair.access_token, pair.refresh_token))
 
 
+def _require_signup_email() -> None:
+    # New users rely on email until they can enroll a second factor.
+    if get_settings().env == "production" and not email_configured():
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Sign-up is temporarily unavailable because verification email is offline. "
+            "Please try again later.",
+        )
+
+
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(body: RegisterRequest, db: DbDep, request: Request) -> User:
     check_rate_limit(request, bucket="auth-register", limit=10, window_seconds=900)
@@ -76,6 +86,7 @@ async def register(body: RegisterRequest, db: DbDep, request: Request) -> User:
             status.HTTP_409_CONFLICT,
             "An account with this email already exists. Sign in or reset your password.",
         )
+    _require_signup_email()
     user = User(
         email=body.email.lower(),
         password_hash=hash_password(body.password),
@@ -124,33 +135,22 @@ async def mfa_verify(
     body: MfaVerifyRequest, db: DbDep, request: Request, response: Response
 ) -> TokenPair:
     check_rate_limit(request, bucket="auth-mfa", limit=15, window_seconds=900)
-    user_id = decode_token(body.challenge_token, MFA_CHALLENGE_TOKEN)
-    if user_id is None:
+    pending = await service.open_login_challenge(db, body.challenge_token)
+    if pending is None:
         await record_security_event(
             db, event_type="mfa_verify_failed", request=request, meta={"reason": "bad_challenge"}, commit=True
         )
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, MFA_CHALLENGE_EXPIRED_DETAIL)
-    user = await db.get(User, user_id)
-    if user is None:
+    user, challenge = pending
+    if not await service.verify_login_mfa(db, user, challenge, body.code):
         await record_security_event(
-            db, event_type="mfa_verify_failed", request=request, meta={"reason": "bad_challenge"}, commit=True
+            db, event_type="mfa_verify_failed", user_id=user.id, request=request,
+            meta={"reason": "bad_code"}, commit=True,
         )
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, MFA_CHALLENGE_EXPIRED_DETAIL)
-    if not await service.verify_login_mfa(db, user, body.code):
-        await record_security_event(
-            db,
-            event_type="mfa_verify_failed",
-            user_id=user_id,
-            request=request,
-            meta={"reason": "bad_code"},
-            commit=True,
-        )
-        # Email-only challenges: expired OTP should not look like a wrong code.
-        # Authenticator users keep "Invalid code" until the JWT itself expires.
-        if not service.authenticator_enabled(user) and await service.email_login_otp_expired(
-            db, user.id
-        ):
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, MFA_CHALLENGE_EXPIRED_DETAIL)
+        if challenge.attempt_count >= service.EMAIL_OTP_MAX_ATTEMPTS:
+            raise HTTPException(
+                status.HTTP_401_UNAUTHORIZED, "Too many attempts. Request a new code."
+            )
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid code")
     pair = await _issue_and_set_cookie(db, response, request, user.id)
     await record_security_event(
@@ -162,13 +162,10 @@ async def mfa_verify(
 @router.post("/mfa/resend", response_model=MfaChallengeResponse)
 async def mfa_resend(body: MfaResendRequest, db: DbDep, request: Request) -> MfaChallengeResponse:
     check_rate_limit(request, bucket="auth-mfa-resend", limit=8, window_seconds=900)
-    user_id = decode_token(body.challenge_token, MFA_CHALLENGE_TOKEN)
-    if user_id is None:
+    pending = await service.open_login_challenge(db, body.challenge_token)
+    if pending is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, MFA_CHALLENGE_EXPIRED_DETAIL)
-    user = await db.get(User, user_id)
-    if user is None or not user.mfa_enabled:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, MFA_CHALLENGE_EXPIRED_DETAIL)
-    return await service.issue_login_mfa_challenge(db, user)
+    return await service.issue_login_mfa_challenge(db, pending[0])
 
 
 @router.post("/refresh", response_model=TokenPair)
@@ -309,9 +306,9 @@ async def password_reset_confirm(
 
 
 @router.get("/oauth/providers")
-async def oauth_providers(request: Request):
+async def oauth_providers(request: Request, response: Response):
+    response.headers["Cache-Control"] = "no-store"
     from app.auth.oauth import configured_providers, resolve_oauth_redirect_uri
-    from app.core.config import get_settings
 
     settings = get_settings()
     redirect_uri = resolve_oauth_redirect_uri(settings, request)
@@ -339,13 +336,34 @@ async def _oauth_upsert_and_issue(
     display_name: str,
     intent: str = "login",
 ):
-    result = await db.execute(select(User).where(User.email == email))
+    # A provider subject persists across email changes. Keep the original
+    # verified delivery address for an existing account.
+    result = await db.execute(
+        select(User).where(User.oauth_provider == provider, User.oauth_subject == subject)
+    )
     user = result.scalar_one_or_none()
     if user is None:
+        if not email:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Share an email to finish sign-up.")
+        user = await db.scalar(select(User).where(User.email == email))
+    if user is not None:
+        if intent == "signup":
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "An account with this email already exists. Sign in instead.",
+            )
+        if (user.oauth_provider, user.oauth_subject) != (provider, subject):
+            # Matching contact details do not authorize a new provider link.
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "Use the original sign-in method for this account.",
+            )
+    else:
+        _require_signup_email()
         user = User(
             email=email,
             password_hash=None,
-            display_name=display_name,
+            display_name=display_name[:120],
             oauth_provider=provider,
             oauth_subject=subject,
             mfa_enabled=True,
@@ -353,14 +371,6 @@ async def _oauth_upsert_and_issue(
         db.add(user)
         await db.flush()
         await create_personal_household(db, user)
-    else:
-        if intent == "signup":
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "An account with this email already exists. Sign in instead.",
-            )
-        user.oauth_provider = user.oauth_provider or provider
-        user.oauth_subject = user.oauth_subject or subject
     await db.commit()
     await db.refresh(user)
     if user.mfa_enabled:
@@ -388,7 +398,6 @@ async def oauth_provider_callback(
     """Exchange an authorization code for a Woney session (google | apple | microsoft)."""
     check_rate_limit(request, bucket="auth-oauth", limit=30, window_seconds=900)
     from app.auth.oauth import exchange_apple_code, exchange_google_code, exchange_microsoft_code
-    from app.core.config import get_settings
 
     provider = provider.strip().lower()
     exchangers = {
@@ -412,6 +421,11 @@ async def oauth_provider_callback(
     # Prefer redirect_uri embedded in OAuth state (exact match with authorize request).
     state = body.get("state") if isinstance(body.get("state"), str) else None
     redirect_uri = redirect_uri_from_state(state)
+    if state and (
+        not state.startswith(provider + ":") or not redirect_uri
+        or (body.get("redirect_uri") and body.get("redirect_uri") != redirect_uri)
+    ):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Start sign-in again.")
     if not redirect_uri:
         redirect_uri = body.get("redirect_uri") or resolve_oauth_redirect_uri(settings, request)
     if not isinstance(redirect_uri, str) or not is_allowed_oauth_redirect(settings, redirect_uri):
@@ -420,12 +434,13 @@ async def oauth_provider_callback(
         profile = await exchangers[provider](settings, code, redirect_uri)
     except Exception as exc:
         raise HTTPException(
-            status.HTTP_502_BAD_GATEWAY, f"{provider.title()} OAuth failed: {exc}"
+            status.HTTP_502_BAD_GATEWAY,
+            f"Could not verify your {provider.title()} sign-in. Start again.",
         ) from exc
 
     email = (profile.get("email") or "").lower()
     subject = profile.get("sub")
-    if not email or not subject:
+    if not subject or not isinstance(subject, str) or len(subject) > 255 or len(email) > 320:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"{provider.title()} profile incomplete")
 
     raw_intent = body.get("intent")

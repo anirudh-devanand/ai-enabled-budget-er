@@ -1,15 +1,8 @@
 # Render Blueprint — API + managed Postgres
 # https://render.com/docs/blueprint-spec
-# Connect this GitHub repo in Render Dashboard → New → Blueprint
-#
-# Blueprint tracks resources by the `name:` fields below. Renaming services only in
-# the Render Dashboard orphans them from the Blueprint until these names match again.
-# After a dashboard rename to woney-*, push this file and Manual Sync the Blueprint;
-# Render adopts existing resources when `name` matches exactly.
-#
-# Env: code reads WONEY_* primarily and still accepts LEDGER_* as aliases.
-# Env vars on the service keep working even if Blueprint-unmanaged.
-# See docs/hosting-rename.md (Blueprint re-link).
+# Compare service and database IDs and review the proposed changes before syncing.
+# A name match alone does not confirm that a database is the intended instance.
+# See docs/hosting-rename.md for existing deployments.
 
 databases:
   - name: woney-db
@@ -42,4 +35,8 @@ services:
       - key: WONEY_OPS_TOKEN
         generateValue: true
       - key: WONEY_CORS_ORIGINS
-        sync: false
+        value: https://woneyai.vercel.app
+      - key: WONEY_PUBLIC_APP_URL
+        value: https://woneyai.vercel.app
+      - key: WONEY_OAUTH_REDIRECT_URI
+        value: https://woneyai.vercel.app/login/oauth/callback

@@ -4,6 +4,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pyotp
+from fastapi import HTTPException, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +14,7 @@ from app.core.config import get_settings
 from app.core.security import (
     create_access_token,
     create_mfa_challenge_token,
+    decode_mfa_challenge,
     decrypt_secret,
     encrypt_secret,
     generate_refresh_token,
@@ -21,8 +23,6 @@ from app.core.security import (
 from app.users.models import User
 
 RECOVERY_CODE_COUNT = 10
-# Fallback if settings are unavailable; keep in sync with config.mfa_challenge_minutes.
-EMAIL_OTP_TTL_SECONDS = 300
 EMAIL_OTP_MAX_ATTEMPTS = 5
 
 
@@ -49,24 +49,19 @@ async def issue_login_mfa_challenge(
 
     now = datetime.now(UTC)
     ttl = mfa_challenge_ttl_seconds()
-    existing = await db.execute(
-        select(MfaLoginChallenge).where(
+    await db.execute(
+        update(MfaLoginChallenge).where(
             MfaLoginChallenge.user_id == user.id,
             MfaLoginChallenge.consumed_at.is_(None),
-        )
+        ).values(consumed_at=now)
     )
-    for row in existing.scalars().all():
-        row.consumed_at = now
 
     plain = _generate_email_otp()
     expires_at = now + timedelta(seconds=ttl)
-    db.add(
-        MfaLoginChallenge(
-            user_id=user.id,
-            code_hash=hash_refresh_token(plain),
-            expires_at=expires_at,
-        )
+    challenge = MfaLoginChallenge(
+        user_id=user.id, code_hash=hash_refresh_token(plain), expires_at=expires_at
     )
+    db.add(challenge)
     await db.commit()
 
     emailed = False
@@ -81,18 +76,22 @@ async def issue_login_mfa_challenge(
     elif totp_ok:
         primary = "totp"
         message = "Enter the code from your authenticator app (or a recovery code)."
-    else:
-        # Email infra missing (common before Resend is wired). Show a one-time
-        # code on the MFA page so Google/password login is not a dead end.
+    elif get_settings().env in {"development", "test"}:
         primary = "inline"
-        message = (
-            "Email delivery is not configured yet — use the one-time code shown below. "
-            "Add Resend (WONEY_RESEND_API_KEY + WONEY_EMAIL_FROM) for email codes."
-        )
+        message = "Use this development code to finish signing in."
         dev_code = plain
+    else:
+        challenge.consumed_at = datetime.now(UTC)
+        await db.commit()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "We couldn't send a sign-in code. Try signing in again in a few minutes.",
+        )
 
     return MfaChallengeResponse(
-        challenge_token=create_mfa_challenge_token(user.id, expires_at=expires_at),
+        challenge_token=create_mfa_challenge_token(
+            user.id, challenge_id=challenge.id, expires_at=expires_at
+        ),
         primary_method=primary,
         totp_available=totp_ok,
         message=message,
@@ -101,69 +100,48 @@ async def issue_login_mfa_challenge(
     )
 
 
-async def _latest_open_email_challenge(
-    db: AsyncSession, user_id: uuid.UUID
-) -> MfaLoginChallenge | None:
+async def open_login_challenge(
+    db: AsyncSession, token: str
+) -> tuple[User, MfaLoginChallenge] | None:
+    """Lock the matching challenge until verification or resend completes."""
+    ids = decode_mfa_challenge(token)
+    if ids is None:
+        return None
+    user_id, challenge_id = ids
     result = await db.execute(
-        select(MfaLoginChallenge)
+        select(User, MfaLoginChallenge)
+        .join(MfaLoginChallenge, MfaLoginChallenge.user_id == User.id)
         .where(
-            MfaLoginChallenge.user_id == user_id,
+            User.id == user_id,
+            User.mfa_enabled.is_(True),
+            MfaLoginChallenge.id == challenge_id,
             MfaLoginChallenge.consumed_at.is_(None),
+            MfaLoginChallenge.expires_at > datetime.now(UTC),
         )
-        .order_by(MfaLoginChallenge.created_at.desc())
-        .limit(1)
+        .with_for_update()
     )
-    return result.scalar_one_or_none()
-
-
-def _challenge_expired(challenge: MfaLoginChallenge, now: datetime | None = None) -> bool:
-    now = now or datetime.now(UTC)
-    expires = challenge.expires_at
-    if expires.tzinfo is None:
-        expires = expires.replace(tzinfo=UTC)
-    return expires < now
-
-
-async def email_login_otp_expired(db: AsyncSession, user_id: uuid.UUID) -> bool:
-    """True when the open email OTP row exists and is past expires_at."""
-    challenge = await _latest_open_email_challenge(db, user_id)
-    if challenge is None:
-        return False
-    return _challenge_expired(challenge)
-
-
-async def verify_email_login_otp(db: AsyncSession, user_id: uuid.UUID, code: str) -> bool:
-    cleaned = code.strip()
-    if not cleaned.isdigit() or len(cleaned) != 6:
-        return False
-    now = datetime.now(UTC)
-    challenge = await _latest_open_email_challenge(db, user_id)
-    if challenge is None:
-        return False
-    if _challenge_expired(challenge, now):
-        return False
-    if challenge.attempt_count >= EMAIL_OTP_MAX_ATTEMPTS:
-        return False
-    challenge.attempt_count += 1
-    if challenge.code_hash != hash_refresh_token(cleaned):
-        await db.commit()
-        return False
-    challenge.consumed_at = now
-    await db.commit()
-    return True
+    row = result.one_or_none()
+    return (row[0], row[1]) if row else None
 
 
 async def verify_login_mfa(
-    db: AsyncSession, user: User, code: str
+    db: AsyncSession, user: User, challenge: MfaLoginChallenge, code: str
 ) -> bool:
-    """Accept email OTP, TOTP, or recovery code."""
-    if await verify_email_login_otp(db, user.id, code):
-        return True
-    if verify_mfa_code(user, code):
-        await db.commit()
-        return True
-    return False
-
+    """Complete one challenge using email, an enrolled authenticator or recovery."""
+    cleaned = code.strip()
+    if challenge.attempt_count >= EMAIL_OTP_MAX_ATTEMPTS:
+        return False
+    challenge.attempt_count += 1
+    verified = (
+        len(cleaned) == 6 and cleaned.isdigit()
+        and secrets.compare_digest(challenge.code_hash, hash_refresh_token(cleaned))
+    )
+    if not verified and authenticator_enabled(user):
+        verified = verify_mfa_code(user, cleaned)
+    if verified:
+        challenge.consumed_at = datetime.now(UTC)
+    await db.commit()
+    return verified
 
 
 async def issue_token_pair(
@@ -174,7 +152,7 @@ async def issue_token_pair(
     session = AuthSession(
         user_id=user_id,
         refresh_token_hash=hash_refresh_token(refresh_token),
-        user_agent=user_agent,
+        user_agent=user_agent[:255] if user_agent else None,
         expires_at=datetime.now(UTC) + timedelta(days=settings.refresh_token_days),
     )
     db.add(session)
@@ -186,7 +164,7 @@ async def _find_active_session(db: AsyncSession, refresh_token: str) -> AuthSess
     result = await db.execute(
         select(AuthSession).where(
             AuthSession.refresh_token_hash == hash_refresh_token(refresh_token)
-        )
+        ).with_for_update()
     )
     session = result.scalar_one_or_none()
     if session is None or session.revoked_at is not None:

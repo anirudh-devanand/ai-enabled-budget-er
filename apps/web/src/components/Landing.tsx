@@ -1,274 +1,160 @@
 "use client";
 
 import Link from "next/link";
-import { motion, useReducedMotion } from "motion/react";
-import type { ReactNode } from "react";
+import { useState, useEffect } from "react";
+import { FlowDiagram } from "./charts/CashFlowSankey";
+import { balanceGroups, type SankeyResponse } from "@woney/api-client";
+import { MintScene } from "./MintScene";
+import { ThemeToggle } from "./ThemeToggle";
+import { Wordmark } from "./Wordmark";
+import { formatMoney } from "@/lib/ui";
 
-const EASE = [0.22, 1, 0.36, 1] as const;
-
-const HERO_TXNS = [
-  { name: "Loblaws", cat: "Groceries", amount: "−$64.20", tone: "out" },
-  { name: "Payroll", cat: "Income", amount: "+$2,410.00", tone: "in" },
-  { name: "Presto", cat: "Transit", amount: "−$12.50", tone: "out" },
-  { name: "Rent", cat: "Home", amount: "−$1,850.00", tone: "out" },
-] as const;
-
-/** Living product UI — balance, budget ring, cycling transaction feed. */
-function HeroScene() {
-  return (
-    <div className="landing-scene landing-scene--hero" aria-hidden>
-      <div className="landing-hero-ambient">
-        <span className="landing-hero-orb landing-hero-orb--a" />
-        <span className="landing-hero-orb landing-hero-orb--b" />
-        <span className="landing-hero-orb landing-hero-orb--c" />
-      </div>
-
-      <div className="landing-hero-stage">
-        <div className="landing-hero-top">
-          <div className="landing-hero-balance-card landing-hero-float">
-            <p className="landing-hero-soft-label">Available</p>
-            <p className="landing-hero-balance-amount">
-              <span className="landing-hero-balance-currency">$</span>
-              <span className="landing-hero-balance-digits">12,480</span>
-              <span className="landing-hero-balance-cents">.60</span>
-            </p>
-            <p className="landing-hero-balance-meta">Across 3 accounts · synced</p>
-          </div>
-
-          <div className="landing-hero-ring-wrap landing-hero-float landing-hero-float--delay">
-            <svg className="landing-hero-ring" viewBox="0 0 120 120">
-              <circle className="landing-hero-ring-track" cx="60" cy="60" r="48" />
-              <circle className="landing-hero-ring-progress" cx="60" cy="60" r="48" />
-            </svg>
-            <div className="landing-hero-ring-center">
-              <span className="landing-hero-ring-pct">62%</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="landing-hero-feed landing-hero-float landing-hero-float--delay-2">
-          <p className="landing-hero-soft-label">Recent</p>
-          <ul className="landing-hero-feed-list">
-            {HERO_TXNS.map((txn, i) => (
-              <li
-                key={txn.name}
-                className="landing-hero-feed-item"
-                style={{ ["--feed-i" as string]: String(i) }}
-              >
-                <span className="landing-hero-feed-name">{txn.name}</span>
-                <span className="landing-hero-feed-cat">{txn.cat}</span>
-                <span className={`landing-hero-feed-amt landing-hero-feed-amt--${txn.tone}`}>
-                  {txn.amount}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
-    </div>
-  );
+// Demonstration inputs only. The calculation is shared with the signed-in dashboard.
+const accounts = [
+  {name: "Everyday chequing", balance: "3208.40", currency: "CAD"},
+  {name: "Savings", balance: "6400.00", currency: "CAD"},
+  {name: "Credit card", balance: "-326.75", currency: "CAD"},
+  {name: "Investments", balance: "4120.00", currency: "USD"},
+  {name: "Travel fund", balance: "520.55", currency: "USD"},
+];
+const totals = balanceGroups(accounts);
+function sampleFlow(currency: string): SankeyResponse {
+  const [pay, other, rent, food, bills] = currency === "CAD"
+    ? [4800, 450, 2100, 740, 610] : [950, 125, 420, 210, 120];
+  const income = pay + other;
+  const spent = rent + food + bills;
+  const nodes: SankeyResponse["nodes"] = [
+    {id:"pay", kind:"income", label:"Salary", value:pay},
+    {id:"other", kind:"income", label:"Freelance", value:other},
+    {id:"income", kind:"hub", label:"Cash flow", value:income},
+    {id:"rent", kind:"spending", label:"Housing", value:rent},
+    {id:"food", kind:"spending", label:"Groceries", value:food},
+    {id:"bills", kind:"spending", label:"Bills", value:bills},
+    {id:"surplus", kind:"surplus", label:"Surplus", value:income - spent},
+  ];
+  return {
+    currency, days:30, income_total:income, spending_total:spent, net:income-spent, nodes,
+    links:nodes.filter(n => n.kind !== "hub").map(n => n.kind === "income"
+      ? {source:n.id, target:"income", value:n.value} : {source:"income", target:n.id, value:n.value}),
+  };
 }
 
-/** Borderless Bank Sync visual — open list on the section background. */
-function BankSyncScene() {
-  return (
-    <div className="landing-banks-plane" aria-hidden>
-      <p className="landing-scene-label">Linked accounts</p>
-      <ul className="landing-banks-list">
-        <li>
-          <span className="landing-banks-mark" style={{ background: "#34A853" }}>
-            TD
-          </span>
-          <span className="landing-banks-meta">
-            <strong>TD Chequing</strong>
-            <em>••4821</em>
-          </span>
-          <span className="landing-banks-bal">$4,210.32</span>
-        </li>
-        <li>
-          <span className="landing-banks-mark" style={{ background: "#0051A5" }}>
-            RBC
-          </span>
-          <span className="landing-banks-meta">
-            <strong>RBC Savings</strong>
-            <em>••0194</em>
-          </span>
-          <span className="landing-banks-bal">$6,850.00</span>
-        </li>
-        <li>
-          <span className="landing-banks-mark" style={{ background: "#1C1C1C" }}>
-            WS
-          </span>
-          <span className="landing-banks-meta">
-            <strong>Wealthsimple Cash</strong>
-            <em>••7730</em>
-          </span>
-          <span className="landing-banks-bal">$1,420.28</span>
-        </li>
-      </ul>
-      <div className="landing-banks-sync">
-        <span className="landing-banks-sync-dot" />
-        Synced just now
-      </div>
-    </div>
-  );
-}
-
-function Reveal({
-  as: Tag = "section",
-  className,
-  children,
-  delay = 0,
-}: {
-  as?: "section" | "div";
-  className?: string;
-  children: ReactNode;
-  delay?: number;
-}) {
-  const reduce = useReducedMotion();
-  const MotionTag = Tag === "div" ? motion.div : motion.section;
-
-  return (
-    <MotionTag
-      className={className}
-      initial={reduce ? false : { opacity: 0, y: 22 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, amount: 0.18, margin: "0px 0px -8% 0px" }}
-      transition={{ duration: reduce ? 0 : 0.85, ease: EASE, delay: reduce ? 0 : delay }}
-    >
-      {children}
-    </MotionTag>
-  );
-}
+const questions = [
+  ["How do I add an account?", "Choose Link accounts from Home. Use Plaid for supported banks, SnapTrade for brokerages, or upload a CSV statement. Live connections and imports require multi-factor authentication."],
+  ["What if my bank isn’t supported?", "Choose CSV import and select your statement currency. Imported transactions appear in Activity and spending reports. A statement alone does not establish your current balance."],
+  ["Does Woney convert my US dollars?", "No. Canadian and US dollar balances are shown separately. Change the currency in Insights to review spending and income in that currency."],
+  ["Can Woney trade or transfer money?", "Woney is for tracking and planning. Its brokerage connections are read-only. Recording a goal contribution only updates your progress in Woney."],
+];
 
 export function Landing() {
-  return (
-    <main className="landing">
-      <header className="landing-nav">
-        <Link href="/" className="landing-nav-brand" aria-label="Woney home">
-          Woney
-        </Link>
-        <Link href="/login" className="landing-nav-link">
-          Sign in
-        </Link>
-      </header>
-
-      <section className="landing-hero">
-        <div className="landing-hero-atmosphere" aria-hidden />
-        <div className="landing-hero-copy">
-          <p className="landing-brand landing-enter" style={{ ["--enter-delay" as string]: "0ms" }}>
-            Woney
-          </p>
-          <h1 className="landing-headline landing-enter" style={{ ["--enter-delay" as string]: "90ms" }}>
-            Money that feels calm.
-          </h1>
-          <p className="landing-lede landing-enter" style={{ ["--enter-delay" as string]: "170ms" }}>
-            Canadian bank sync, clear categories, and a planner that never invents the math.
-          </p>
-          <div className="landing-cta landing-enter" style={{ ["--enter-delay" as string]: "250ms" }}>
-            <Link href="/register" className="btn btn-primary landing-btn">
-              Create account
-            </Link>
-            <Link href="/login" className="btn btn-ghost landing-btn landing-btn-secondary">
-              Sign in
-            </Link>
+  const [currency, setCurrency] = useState("CAD");
+  const [showFlow, setShowFlow] = useState(false);
+  const [nav, setNav] = useState(false);
+  const [feature, setFeature] = useState(0);
+  const features = [
+    ["Accounts", "Connect a bank or brokerage, or start with a CSV. See holdings and cash separately without losing sight of the total."],
+    ["Spending", "Filter transactions by merchant or category. Correct a category and apply the change to matching transactions."],
+    ["Budgets", "Use your spending history to set category targets. See what you’ve spent and how much room is left."],
+    ["Goals", "Pick a target and a deadline. See how much to save each month and track contributions along the way."],
+  ];
+  useEffect(() => {
+    const close = (e: KeyboardEvent) => { if (e.key === "Escape") setNav(false); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, []);
+  return <div className="public">
+    <a href="#intro" className="skip-link">Skip to content</a>
+    <header className="mast wrap">
+      <Wordmark/>
+      <nav aria-label="Main" id="site-nav" data-open={nav} onClick={() => setNav(false)}>
+        <a href="#preview">Overview</a>
+        <a href="#features">Features</a>
+        <a href="#questions">FAQ</a>
+      </nav>
+      <div className="mast-actions">
+        <ThemeToggle compact/>
+        <Link href="/login" className="sign-in">Sign in</Link>
+        <Link className="button start" href="/register">Get started</Link>
+        <button className="menu" aria-controls="site-nav" aria-expanded={nav} onClick={() => setNav(v => !v)} aria-label={nav ? "Close menu" : "Open menu"}>
+          <svg aria-hidden viewBox="0 0 24 24" width="24" stroke="currentColor" strokeWidth="2">
+            <path d={nav ? "M5 5l14 14M5 19L19 5" : "M2 7h20M2 16h20"}/>
+          </svg>
+        </button>
+      </div>
+    </header>
+    <main id="intro">
+      <section className="cover">
+        <MintScene/>
+        <div className="wrap">
+        <div className="cover-copy">
+          <h1>Your money,<br/>in clear view.</h1>
+          <p>Track spending, investments and savings goals in one place. Built for life in Canada.</p>
+          <div className="cover-actions">
+            <Link className="button" href="/register">Create an account</Link>
+            <a href="#preview" className="see">Explore a sample
+              <svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden><path d="M3 6l6 6 6-6"/></svg>
+            </a>
           </div>
         </div>
-        <HeroScene />
+        </div>
       </section>
-
-      <Reveal className="landing-block">
-        <div className="landing-section-glow" aria-hidden />
-        <div className="landing-block-inner">
-          <p className="landing-kicker">Bank sync</p>
-          <h2 className="landing-block-title">Your Canadian accounts, in one quiet place.</h2>
-          <p className="landing-block-copy">
-            Connect the banks you already use. Balances and transactions stay current so you can see
-            the full picture without spreadsheet chaos.
-          </p>
-        </div>
-        <Reveal as="div" className="landing-block-visual landing-block-visual-soft" delay={0.08}>
-          <BankSyncScene />
-        </Reveal>
-      </Reveal>
-
-      <Reveal className="landing-block landing-block-flip">
-        <div className="landing-section-glow landing-section-glow--cool" aria-hidden />
-        <div className="landing-block-inner">
-          <p className="landing-kicker">Categories</p>
-          <h2 className="landing-block-title">Clear labels. Less noise.</h2>
-          <p className="landing-block-copy">
-            Spending sorts into categories you recognize — groceries, transit, rent — so patterns
-            show up without hunting through every line.
-          </p>
-        </div>
-        <Reveal as="div" className="landing-block-visual landing-block-visual-soft" delay={0.08}>
-          <div className="landing-category-plane" aria-hidden>
-            <div className="landing-category-row">
-              <span className="landing-category-dot" style={{ background: "#6b8f71" }} />
-              <span>Groceries</span>
-              <span className="landing-category-bar" style={{ width: "68%" }} />
-            </div>
-            <div className="landing-category-row">
-              <span className="landing-category-dot" style={{ background: "#8a7a55" }} />
-              <span>Home</span>
-              <span className="landing-category-bar" style={{ width: "44%" }} />
-            </div>
-            <div className="landing-category-row">
-              <span className="landing-category-dot" style={{ background: "#5c7a8a" }} />
-              <span>Transit</span>
-              <span className="landing-category-bar" style={{ width: "32%" }} />
-            </div>
-            <div className="landing-category-row">
-              <span className="landing-category-dot" style={{ background: "#9a6b5c" }} />
-              <span>Dining</span>
-              <span className="landing-category-bar" style={{ width: "51%" }} />
-            </div>
+      <section id="preview" className="preview">
+        <div className="wrap duo">
+          <div>
+            <h2>One view, separate currencies.</h2>
+            <p>Switch between Canadian and US dollars to see which accounts make up each total. Credit card debt comes off the balance automatically.</p>
+            <button className="flow-toggle" aria-expanded={showFlow} aria-controls="sample-flow" onClick={() => setShowFlow(!showFlow)}>
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden>
+                <path d="M2 8C12 8 12 4 22 4" strokeWidth="4"/>
+                <path d="M2 12H22" strokeWidth="3"/>
+                <path d="M2 16C12 16 12 20 22 20" strokeWidth="3"/>
+              </svg>
+              {showFlow ? "Hide cash flow" : "Explore cash flow"}
+            </button>
           </div>
-        </Reveal>
-      </Reveal>
-
-      <Reveal className="landing-block">
-        <div className="landing-section-glow" aria-hidden />
-        <div className="landing-block-inner">
-          <p className="landing-kicker">Planner</p>
-          <h2 className="landing-block-title">A planner that never invents the math.</h2>
-          <p className="landing-block-copy">
-            Budgets and goals stay honest. Woney works from your real numbers — no invented balances,
-            no guesswork dressed up as advice.
-          </p>
-        </div>
-        <Reveal as="div" className="landing-block-visual" delay={0.08}>
-          <div className="landing-plan-plane" aria-hidden>
-            <p className="landing-plan-label">This month</p>
-            <p className="landing-plan-title">Groceries budget</p>
-            <div className="landing-plan-track">
-              <span style={{ width: "62%" }} />
+          <div className="sample">
+            <div className="sample-head">
+              <span>Sample household</span>
+              <div role="group" aria-label="Sample currency">
+                {totals.map(t => <button key={t.currency} onClick={() => setCurrency(t.currency)} aria-pressed={currency === t.currency}>{t.currency}</button>)}
+              </div>
             </div>
-            <p className="landing-plan-meta">$310 of $500 remaining</p>
+            <strong aria-live="polite">{formatMoney(totals.find(t => t.currency === currency)!.amount, currency)}</strong>
+            <dl>
+              {accounts.filter(a => a.currency === currency).map(a => <div key={a.name}>
+                <dt>{a.name}</dt><dd>{formatMoney(a.balance, a.currency)}</dd>
+              </div>)}
+            </dl>
           </div>
-        </Reveal>
-      </Reveal>
-
-      <Reveal className="landing-close">
-        <div className="landing-section-glow landing-section-glow--close" aria-hidden />
-        <p className="landing-brand landing-brand-close">Woney</p>
-        <h2 className="landing-close-title">Built for trust. Tuned for everyday use.</h2>
-        <p className="landing-close-copy">Start with a calm view of your money.</p>
-        <div className="landing-cta">
-          <Link href="/register" className="btn btn-primary landing-btn">
-            Create account
-          </Link>
-          <Link href="/login" className="btn btn-ghost landing-btn landing-btn-secondary">
-            Sign in
-          </Link>
         </div>
-      </Reveal>
-
-      <footer className="landing-footer">
-        <span>© {new Date().getFullYear()} Woney</span>
-        <span>Personal finance for Canada</span>
-      </footer>
+        <div id="sample-flow" className="wrap sample-flow" hidden={!showFlow}>
+          {showFlow && <>
+            <h3>Sample household · Cash flow in {currency}</h3>
+            <FlowDiagram key={currency} data={sampleFlow(currency)}/>
+          </>}
+        </div>
+      </section>
+      <section className="walk wrap" id="features">
+        <h2>Explore Woney</h2>
+        <div className="products">
+          {features.map(([name,description], i) => (
+            <div key={name} className="product" data-active={feature === i}>
+              <button type="button" aria-expanded={feature === i} aria-controls={"detail-"+i} onClick={() => setFeature(i === feature ? -1 : i)}>
+                {name}
+                <svg width="26" height="26" viewBox="0 0 26 26" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+                  <path d="M3 13h20"/>{feature !== i && <path d="M13 3v20"/>}
+                </svg>
+              </button>
+              <p id={"detail-"+i} hidden={feature !== i}>{description}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+      <section className="answers wrap" id="questions">
+        <h2>Common questions</h2>
+        <div>{questions.map(([q,a]) => <details key={q}><summary>{q}</summary><p>{a}</p></details>)}</div>
+      </section>
     </main>
-  );
+    <footer className="wrap"><Wordmark/><Link href="/privacy">Privacy</Link><Link href="/login">Sign in</Link><a href="#intro">Back to top</a></footer>
+  </div>;
 }

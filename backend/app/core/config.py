@@ -45,15 +45,8 @@ class Settings(BaseSettings):
     # Fernet key for encrypting TOTP secrets at rest (base64, 32 bytes).
     data_encryption_key: str = "3jJ8mYIphC0v9tS2mvBrLnPuqcJZTsvUV84BxSZuXAo="
 
-    # Comma-separated browser origins allowed for CORS (empty = allow all in development).
-    # Includes both new and legacy Vercel hosts during the Ledger → Woney rename.
-    # Known product hosts are always merged in cors_origin_list() so a stale Render
-    # WONEY_CORS_ORIGINS cannot hide SSO / break register after a domain cutover.
-    cors_origins: str = (
-        "http://localhost:3000,http://127.0.0.1:3000,"
-        "https://woneyai.vercel.app,"
-        "https://woney-web-blue.vercel.app,https://ledger-web-blue.vercel.app"
-    )
+    # Production accepts only its configured web origins, without retired domains.
+    cors_origins: str = "https://woneyai.vercel.app"
 
     # Public web origin for password-reset email links (no path). Falls back to
     # the origin of oauth_redirect_uri when unset.
@@ -84,7 +77,7 @@ class Settings(BaseSettings):
     # Optional LLM (Anthropic). When unset, enrichment/assistant skip LLM stages.
     llm_api_key: str | None = None
     llm_provider: str = "anthropic"
-    llm_model: str = "claude-sonnet-4-20250514"
+    llm_model: str = "claude-sonnet-4-6"
     embedding_match_threshold: float = 0.72
     llm_enrichment_min_confidence: float = 0.7
     # Assistant privacy: strict (default) redacts PII before public LLM calls.
@@ -147,17 +140,10 @@ class Settings(BaseSettings):
         return value
 
     def cors_origin_list(self) -> list[str]:
-        configured = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
-        # Always allow known cutover hosts even when Render env lags.
-        known = [
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "https://woneyai.vercel.app",
-            "https://woney-web-blue.vercel.app",
-            "https://ledger-web-blue.vercel.app",
-            "https://www.woneyai.vercel.app",
-        ]
-        return list(dict.fromkeys([*configured, *known]))
+        configured = [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+        if self.env != "production":
+            configured.extend(["http://localhost:3000", "http://127.0.0.1:3000"])
+        return list(dict.fromkeys(configured))
 
     def resolved_public_app_url(self) -> str:
         if self.public_app_url:
@@ -213,8 +199,8 @@ class Settings(BaseSettings):
             problems.append("WONEY_DATA_ENCRYPTION_KEY (or legacy LEDGER_DATA_ENCRYPTION_KEY) must be a unique Fernet key")
         if not self.ops_token:
             problems.append("WONEY_OPS_TOKEN (or legacy LEDGER_OPS_TOKEN) must be set for cron/ops endpoints")
-        if not self.cors_origin_list():
-            problems.append("WONEY_CORS_ORIGINS (or legacy LEDGER_CORS_ORIGINS) must list at least one web origin")
+        if not self.cors_origin_list() or "*" in self.cors_origin_list():
+            problems.append("WONEY_CORS_ORIGINS (or legacy LEDGER_CORS_ORIGINS) must list explicit web origins")
         if problems:
             raise RuntimeError("Unsafe production configuration: " + "; ".join(problems))
 

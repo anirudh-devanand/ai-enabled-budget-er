@@ -220,6 +220,8 @@ function mapKnownDetail(detail: string, status: number | null): string | null {
 
   // Curated product copy we already own (safe to echo when backend sends the same string).
   const curated = [
+    "Sign-up is temporarily unavailable because verification email is offline. Please try again later.",
+    "We couldn't send a sign-in code. Try signing in again in a few minutes.",
     "Verification timed out. Sign in again to get a new code.",
     "Invalid email or password.",
     "Enter a valid email address.",
@@ -269,6 +271,11 @@ export function userFacingError(
     return "Network error — check your connection and try again.";
   }
 
+  if (getApiStatus(err) === 408) {
+    return getApiDetail(err, "") === "Read timed out"
+      ? "Woney took too long to respond. Please try again."
+      : "We couldn’t confirm the result. Check your account before trying again.";
+  }
   const allowlisted = allowlistedUserMessage(err);
   if (allowlisted) return allowlisted;
 

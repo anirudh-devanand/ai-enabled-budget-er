@@ -7,7 +7,7 @@ import {
   useReducedMotion,
   useSpring,
 } from "motion/react";
-import { useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 const REST_X = 50;
@@ -24,7 +24,10 @@ const MARKS = [
 
 /** Full-page brand splash while auth / session bootstrap. */
 export function WoneyLoader({ label = "Loading" }: { label?: string }) {
-  const reduce = useReducedMotion();
+  const prefersReduced = useReducedMotion();
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  const reduce = !mounted || prefersReduced;
   const markRef = useRef<HTMLDivElement>(null);
   const hovering = useRef(false);
 

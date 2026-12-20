@@ -1,105 +1,50 @@
 # Woney
 
-Personal finance platform for Canada: live bank sync (including fintechs like Neo Financial and
-EQ Bank via Flinks), transaction categorization that never shows a vague merchant, rich
-visualizations, and an AI budget planner. iOS + Android + web on one backend.
+Woney is a Canadian personal finance app for the web, iOS and Android. Use the public sample to explore a household in CAD and USD. Sign in to review transactions, connect accounts, plan budgets, track goals and ask questions about your household.
 
-**Status:** MVP feature set in place through planner and assistant. Optional LLM key unlocks
-richer narration; everything else runs offline against Flinks sandbox + rule/embedding cascade.
+**Release status** — Local beta candidate. A working production service, live provider connections and physical phone builds still require verification. See [beta checks](docs/beta.md), [hosting recovery](docs/hosting-rename.md) and [deployment](docs/deploy.md).
 
-## What works today
+## How balances work
 
-- Email/password registration and login with argon2id hashing
-- Short-lived access tokens (15 min) + rotating refresh tokens with server-side sessions,
-  logout, and logout-all-devices
-- TOTP two-factor auth: enroll, activate, and challenge on login
-- Households with owner/member roles; invite an existing user by email; personal household on signup
-- Bank connections via the Flinks Connect widget (Neo, EQ, big five, etc.); pull sync +
-  `POST /v1/ops/sync-all` for batch refresh
-- Categorization cascade: normalize -> user rules -> global rules -> token/embedding match ->
-  optional LLM -> needs-review. Corrections teach the household permanently
-- Budgets (flexible / zero-based) with propose-from-history and target vs actual
-- Metrics: net worth, cash flow, spending by category/merchant, Sankey payload
-- Goals + deterministic AI planner (monthly needed, cuts, scenario modeling - math never from LLM)
-- AI assistant with tool-calling (works offline from live tools; Anthropic when `WONEY_LLM_API_KEY` set)
-- Notifications for sync events
-- Web: dashboard, connect, transactions, insights, budgets, goals, assistant
-- Mobile: Expo app with home, transactions, budgets, goals, assistant, bank connect deep-link;
-  register/login/MFA/recovery codes; EAS profiles for preview APK / store builds
-- Production: CORS, DB health check, production secret gate, ops token for cron sync,
-  `.env.example`, Render/Fly/Vercel configs — [docs/deploy.md](docs/deploy.md)
+- Home lists each currency separately. Credit card debt reduces the total in its own currency. There is no exchange-rate assumption.
+- A brokerage's reported account total takes precedence. An estimate from cash and all holdings requires a complete snapshot in one currency. Holdings shown beneath the account are already included.
+- A missing balance makes that currency total unavailable. Imported statements contribute transactions only. Home indicates when provider data needs a refresh.
+- Insights, budget proposals and plans use the selected currency. Brokerage trades are excluded from household cash flow.
+- The assistant reads household summaries and can answer locally without external model access. Review [what can leave Woney](docs/assistant-privacy.md) before enabling the optional model.
 
-## Architecture
+## Run locally
 
-```mermaid
-flowchart LR
-    subgraph clients [Clients]
-        web[Next.js web]
-        mobile[Expo iOS / Android]
-    end
-    client[shared TS api-client]
-    api[FastAPI backend]
-    pg[(PostgreSQL)]
-    flinks[Flinks aggregation]
-    banks[(Banks & fintechs<br/>Neo, EQ, big five)]
-    llm[Optional LLM]
+Use Node 22.13 or newer on the Node 22 line, npm, Python 3.12 and PostgreSQL 17. Docker Compose can run the API and database together. Use a separate development project with disposable data for evaluation.
 
-    web --> client
-    mobile --> client
-    client -->|HTTPS + JWT| api
-    api --> pg
-    api -->|Authorize / GetAccountsDetail| flinks
-    flinks --> banks
-    api -.->|enrichment + assistant| llm
-```
-
-Domains: `auth`, `users`, `households`, `connections`, `enrichment`, `budgets`, `metrics`,
-`planner`, `assistant`, `notifications`. See [docs/architecture.md](docs/architecture.md) and
-[docs/adr/](docs/adr/).
-
-## Run it
-
-```bash
+```sh
 docker compose up --build
-# API http://localhost:8000  docs /docs
 ```
 
-```bash
-npm install --workspace packages/api-client --workspace apps/web
+In a second terminal, from the repository root, run
+
+```sh
+npm ci
 npm run dev --workspace apps/web
-# http://localhost:3000
 ```
 
-Optional: set `WONEY_LLM_API_KEY` (Anthropic) for LLM enrichment and richer assistant replies.
-Flinks sandbox needs no keys; for a real instance set `WONEY_FLINKS_*` and
-`NEXT_PUBLIC_FLINKS_IFRAME_URL`.
+Open [the website](http://localhost:3000) and check [API readiness](http://localhost:8000/healthz). Sign up with a test identity. A development API with no email provider can display its verification code on the sign-in page. Use **Link accounts → Demo** in an empty household. This adds sample records to the household. For the mobile app, set `EXPO_PUBLIC_API_URL` and `EXPO_PUBLIC_WEB_URL` to development origins reachable from the device, then run `npm run start:mobile`. Mobile Connect opens the web app in the browser.
 
-```bash
-cd backend && python -m pytest -q
+For a standalone API, install `backend/requirements.txt` in a Python virtual environment, set `WONEY_DATABASE_URL` to a disposable database and run `python -m alembic upgrade head` followed by `python -m uvicorn app.main:app` from `backend`. Existing installations require a backup before migration and a fresh provider sync after revision `0015_verified_balances`.
+
+## Test
+
+```sh
+npm run typecheck
+node --experimental-strip-types --test apps/mobile/tests/mobile.test.mjs
+docker compose config -q
+cd backend
+python -m pytest -q
 ```
 
-## Roadmap
+For browser tests, from the root set `NEXT_PUBLIC_API_URL=http://127.0.0.1:18127` in the build environment, run `npm run build:web`, install Chromium with `npx playwright install chromium`, then run `npx playwright test`. Playwright starts the site on loopback port 3197. The database test is opt-in and writes synthetic records. Run it only with the isolated development API in [the CI workflow](.github/workflows/ci.yml). The remaining tests use fixtures.
 
-1. ~~Auth, users, households~~
-2. ~~Flinks bank sync~~
-3. ~~Rules + correction feedback loop~~
-4. ~~Embedding / soft-match + optional LLM enrichment~~
-5. ~~Budgets + metrics visualizations~~
-6. ~~AI assistant (tool-calling)~~
-7. ~~AI planner + scenarios~~
-8. ~~Batch sync + notifications + household invite~~
-9. ~~Production hardening~~ (CORS, secrets gate, health+DB, MFA recovery codes, ops token, deploy configs)
-10. ~~Mobile feature parity + EAS scaffolding~~
-11. Host API (Render/Fly) + web (Vercel) and ship a phone build — see [docs/deploy.md](docs/deploy.md)
+## Project guide
 
-## Production deploy
-
-See **[docs/deploy.md](docs/deploy.md)** for Render/Fly + Vercel + Expo Go / EAS.
-Rebrand / rename live hosts: **[docs/hosting-rename.md](docs/hosting-rename.md)**.
-
-```bash
-# Mobile against a public API
-cd apps/mobile
-set EXPO_PUBLIC_API_URL=https://YOUR_API_HOST
-npx expo start --tunnel
-```
+- [Architecture](docs/architecture.md) and [design decisions](docs/design.md)
+- [Next.js web app](apps/web), [Expo mobile app](apps/mobile) and [shared API client](packages/api-client)
+- [FastAPI backend](backend) and [PostgreSQL migrations](backend/alembic/versions)

@@ -12,7 +12,7 @@ import hashlib
 import io
 import re
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Iterable
 
 from app.connections.provider import (
@@ -20,6 +20,8 @@ from app.connections.provider import (
     ProviderError,
     ProviderSnapshot,
     ProviderTransaction,
+    currency_code,
+    decimal_or_none,
 )
 
 _DATE_FORMATS = (
@@ -77,10 +79,7 @@ def _parse_amount(raw: str) -> Decimal | None:
     # Accounting negatives: (42.50)
     if text.startswith("(") and text.endswith(")"):
         text = f"-{text[1:-1]}"
-    try:
-        return Decimal(text)
-    except InvalidOperation:
-        return None
+    return decimal_or_none(text)
 
 
 def parse_bank_csv(
@@ -117,6 +116,7 @@ def parse_bank_csv(
     amount_col = _pick(headers, _AMOUNT_KEYS)
     debit_col = _pick(headers, _DEBIT_KEYS)
     credit_col = _pick(headers, _CREDIT_KEYS)
+    currency_col = _pick(headers, ("currency", "currency code", "iso currency"))
     if not date_col or not desc_col:
         raise ProviderError(
             "CSV needs recognizable Date and Description columns "
@@ -129,7 +129,6 @@ def parse_bank_csv(
         )
 
     txns: list[ProviderTransaction] = []
-    running = Decimal("0")
     for idx, row in enumerate(reader):
         raw_date = (row.get(date_col) or "").strip()
         txn_date = _parse_date(raw_date)
@@ -150,7 +149,9 @@ def parse_bank_csv(
             continue
         # Heuristic: if a single Amount column is always positive with a type column,
         # leave as-is; many Canadian exports already sign amounts (negative = spend).
-        running += amount
+        code = currency_code(row.get(currency_col)) if currency_col and row.get(currency_col) else currency_code(currency)
+        if code == "XXX":
+            raise ProviderError("Use three-letter currency codes such as CAD or USD")
         seed = f"{txn_date.isoformat()}|{desc}|{amount}|{idx}"
         external_id = hashlib.sha256(seed.encode()).hexdigest()[:64]
         txns.append(
@@ -159,7 +160,7 @@ def parse_bank_csv(
                 date=txn_date,
                 description=desc[:500],
                 amount=amount,
-                currency=currency.upper()[:3],
+                currency=code,
             )
         )
 
@@ -175,8 +176,10 @@ def parse_bank_csv(
                 external_id=f"csv-{account_id}"[:64],
                 name=account_name[:120],
                 type=account_type[:40],
-                currency=currency.upper()[:3],
-                balance=running,
+                currency=currency_code(currency),
+                # Each upload is an independent statement. Net movement
+                # without an opening balance isn't the account's value.
+                balance=None,
                 masked_number=None,
                 transactions=txns,
             )

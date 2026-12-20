@@ -1,47 +1,31 @@
 "use client";
 
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
+import { motion, useReducedMotion } from "motion/react";
+import { useEffect, useState } from "react";
 import type { OAuthProvider } from "@woney/api-client";
 import { ENTER_EASE } from "@/components/MotionEnter";
 
-const PROVIDER_KEY = "woney_oauth_provider";
-const INTENT_KEY = "woney_oauth_intent";
-const REDIRECT_KEY = "woney.oauth_redirect_uri";
-
+const PENDING_KEY = "woney.pendingSignIn";
 export type OAuthIntent = "login" | "signup";
 
-function storeOAuthIntent(intent: OAuthIntent) {
-  try {
-    sessionStorage.setItem(INTENT_KEY, intent);
-  } catch {
-    /* private mode */
-  }
-}
+type PendingSignIn = {
+  state: string;
+  redirect: string;
+  provider: string;
+  intent: OAuthIntent;
+};
 
-function storeOAuthRedirectFromAuthUrl(authUrl: string) {
+export function consumeSignIn(state: string | null): PendingSignIn | null {
+  if (!state) return null;
   try {
-    const redirect = new URL(authUrl).searchParams.get("redirect_uri");
-    if (redirect) sessionStorage.setItem(REDIRECT_KEY, redirect);
+    const raw = sessionStorage.getItem(PENDING_KEY);
+    if (!raw) return null;
+    const pending: PendingSignIn = JSON.parse(raw);
+    if (state !== pending.state || !state.startsWith(pending.provider + ":")) return null;
+    sessionStorage.removeItem(PENDING_KEY);
+    return pending;
   } catch {
-    /* ignore */
-  }
-}
-
-export function readOAuthIntent(): OAuthIntent {
-  try {
-    const raw = sessionStorage.getItem(INTENT_KEY);
-    if (raw === "signup" || raw === "login") return raw;
-  } catch {
-    /* ignore */
-  }
-  return "login";
-}
-
-export function clearOAuthIntent() {
-  try {
-    sessionStorage.removeItem(INTENT_KEY);
-  } catch {
-    /* ignore */
+    return null;
   }
 }
 
@@ -104,91 +88,82 @@ type Props = {
   providers: OAuthProvider[];
   /** signup → existing emails are rejected and sent to login; login → normal SSO. */
   intent?: OAuthIntent;
-  /** Show an immediate Google placeholder while /oauth/providers loads. */
   loading?: boolean;
 };
 
 export function SsoButtons({ providers, intent = "login", loading = false }: Props) {
   const reduce = useReducedMotion();
+  const [issue, setIssue] = useState("");
+  const [opening, setOpening] = useState<string | null>(null);
+  const enabled = providers.filter((p) => p.enabled && p.auth_url);
 
-  if (loading && !providers.length) {
+  useEffect(() => {
+    const reset = () => setOpening(null);
+    window.addEventListener("pageshow", reset);
+    return () => window.removeEventListener("pageshow", reset);
+  }, []);
+
+  function start(p: OAuthProvider) {
+    if (!p.auth_url || opening) return;
+    const origins: Record<string, string> = {
+      google: "https://accounts.google.com",
+      apple: "https://appleid.apple.com",
+      microsoft: "https://login.microsoftonline.com",
+    };
+    let url: URL;
+    try {
+      url = new URL(p.auth_url);
+      if (url.origin !== origins[p.id]) throw new Error();
+    } catch {
+      setIssue("This sign-in option is unavailable. Try email instead.");
+      return;
+    }
+    const state = url.searchParams.get("state");
+    const redirect = url.searchParams.get("redirect_uri");
+    if (!state || redirect !== window.location.origin + "/login/oauth/callback") {
+      setIssue("This sign-in option is unavailable here. Try email instead.");
+      return;
+    }
+    try {
+      const pending: PendingSignIn = { state, redirect, provider: p.id, intent };
+      sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+    } catch {
+      setIssue("Allow site storage in this browser to sign in.");
+      return;
+    }
+    setOpening(p.id);
+    window.location.assign(url.href);
+  }
+
+  if (loading && !enabled.length) {
     return (
-      <>
-        <div className="sso-row" aria-busy="true" aria-label="Loading sign-in options">
-          <button type="button" className="sso-btn sso-btn-skeleton" disabled>
-            <span className="sso-icon">{logoFor("google")}</span>
-            <span>Continue with Google</span>
-          </button>
-        </div>
-        <div className="sso-divider">or use email</div>
-      </>
+      <div className="sso-row" aria-busy="true" role="status">
+        <span className="sso-btn sso-btn-skeleton">Checking sign-in options…</span>
+      </div>
     );
   }
-
-  if (!providers.length) return null;
+  if (!enabled.length) return null;
 
   return (
-    <AnimatePresence mode="wait">
-      <motion.div
-        key="sso-ready"
-        initial={reduce ? false : { opacity: 0, y: 4 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: reduce ? 0 : 0.28, ease: ENTER_EASE }}
-      >
-        <div className="sso-row">
-          {providers.map((p) => {
-            const ready = Boolean(p.enabled && p.auth_url);
-            return (
-              <motion.button
-                key={p.id}
-                type="button"
-                className="sso-btn"
-                disabled={!ready}
-                title={
-                  ready
-                    ? `Continue with ${p.name}`
-                    : `${p.name} SSO — add WONEY_*_OAUTH credentials to enable`
-                }
-                whileHover={reduce || !ready ? undefined : { y: -1 }}
-                whileTap={reduce || !ready ? undefined : { scale: 0.985 }}
-                transition={{ duration: 0.16, ease: ENTER_EASE }}
-                onClick={() => {
-                  if (!p.auth_url) return;
-                  try {
-                    sessionStorage.setItem(PROVIDER_KEY, p.id);
-                  } catch {
-                    /* private mode */
-                  }
-                  storeOAuthIntent(intent);
-                  storeOAuthRedirectFromAuthUrl(p.auth_url);
-                  window.location.href = p.auth_url;
-                }}
-              >
-                <span className="sso-icon">{logoFor(p.id)}</span>
-                <span>
-                  Continue with {p.name}
-                  {!ready ? " (soon)" : ""}
-                </span>
-              </motion.button>
-            );
-          })}
-        </div>
-        <div className="sso-divider">or use email</div>
-      </motion.div>
-    </AnimatePresence>
+    <>
+      <div className="sso-row">
+        {enabled.map((p) => (
+          <motion.button
+            key={p.id}
+            type="button"
+            className="sso-btn"
+            disabled={opening !== null}
+            whileTap={reduce ? undefined : { scale: 0.985 }}
+            transition={{ duration: 0.16, ease: ENTER_EASE }}
+            onClick={() => start(p)}
+          >
+            <span className="sso-icon">{logoFor(p.id)}</span>
+            <span>{opening === p.id ? "Opening " + p.name + "…" : "Continue with " + p.name}</span>
+          </motion.button>
+        ))}
+      </div>
+      {issue && <p role="alert">{issue}</p>}
+      <div className="sso-divider">or use email</div>
+    </>
   );
-}
-
-export function readOAuthProvider(stateParam: string | null): string {
-  if (stateParam?.includes(":")) {
-    const id = stateParam.split(":")[0]?.toLowerCase();
-    if (id === "google" || id === "apple" || id === "microsoft") return id;
-  }
-  try {
-    const stored = sessionStorage.getItem(PROVIDER_KEY);
-    if (stored === "google" || stored === "apple" || stored === "microsoft") return stored;
-  } catch {
-    /* ignore */
-  }
-  return "google";
 }

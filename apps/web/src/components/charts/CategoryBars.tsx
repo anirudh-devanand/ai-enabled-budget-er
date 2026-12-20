@@ -63,7 +63,7 @@ export function CategoryBars({
             tick={{ fill: colors.muted, fontSize: 11 }}
             axisLine={false}
             tickLine={false}
-            tickFormatter={(v) => `$${Math.round(Number(v))}`}
+            tickFormatter={(v) => Number(v).toLocaleString("en-CA", {notation: "compact"})}
           />
           <YAxis
             type="category"
@@ -80,7 +80,7 @@ export function CategoryBars({
               borderRadius: 10,
               color: "var(--text)",
             }}
-            formatter={(value) => formatMoney(String(Number(value ?? 0)))}
+            formatter={(value) => formatMoney(String(Number(value ?? 0)), data[0]?.currency ?? "CAD")}
             labelFormatter={(_, payload) =>
               String(payload?.[0]?.payload?.fullName ?? "")
             }

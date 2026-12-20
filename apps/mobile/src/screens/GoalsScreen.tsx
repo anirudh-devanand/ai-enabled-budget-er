@@ -1,196 +1,111 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
-import type { GoalResponse, PlanResponse } from "@woney/api-client";
-import { ApiError } from "@woney/api-client";
+import { useCallback, useRef, useState } from "react";
+import { Keyboard, Text, TextInput, View } from "react-native";
+import type { PlanResponse } from "@woney/api-client";
 import { api } from "../api";
-import { colors, money } from "../theme";
+import { Action, Choice, Field, GoalLine, Link, Notice, Page, ui } from "../components/Ledger";
+import { validGoalAmount } from "../mobile";
+import { money } from "../theme";
+import { failure, useAction, useData } from "./data";
 
-export function GoalsScreen() {
-  const [goals, setGoals] = useState<GoalResponse[]>([]);
-  const [plan, setPlan] = useState<PlanResponse | null>(null);
-  const [name, setName] = useState("Emergency fund");
-  const [target, setTarget] = useState("5000");
-  const [busy, setBusy] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [householdId, setHouseholdId] = useState<string | null>(null);
+export function GoalsScreen({ householdId, onChanged }: { householdId: string; onChanged: () => void }) {
+  const resource = useData(useCallback(() => api.listGoals(householdId), [householdId]));
+  const [newGoal, setNewGoal] = useState(false);
+  const [name, setName] = useState("");
+  const [target, setTarget] = useState("");
+  const [currency, setCurrency] = useState("CAD");
+  const [notice, setNotice] = useState("");
+  const [plan, setPlan] = useState<PlanResponse>();
+  const nameInput = useRef<TextInput>(null);
+  const targetInput = useRef<TextInput>(null);
+  const action = useAction();
 
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const households = await api.listHouseholds();
-      const id = households[0]?.id ?? null;
-      setHouseholdId(id);
-      if (!id) {
-        setGoals([]);
-        return;
-      }
-      setGoals(await api.listGoals(id));
-    } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Failed to load");
-    } finally {
-      setBusy(false);
+  function create() {
+    if (action.busy) return;
+    if (!name.trim()) {
+      action.setError("Give this goal a name.");
+      nameInput.current?.focus();
+      return;
     }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  async function create() {
-    if (!householdId) return;
-    setBusy(true);
-    try {
-      await api.createGoal(householdId, name, target);
-      await load();
-    } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not create goal");
-      setBusy(false);
+    const value = validGoalAmount(target);
+    if (!value) {
+      action.setError("Enter a positive target amount with up to two decimal places.");
+      targetInput.current?.focus();
+      return;
     }
+    Keyboard.dismiss();
+    void action.run("create", async () => {
+      const goal = await api.createGoal(householdId, name.trim(), value, undefined, { currency });
+      setName("");
+      setTarget("");
+      setNewGoal(false);
+      setNotice(`Saved ${goal.name}.`);
+      onChanged();
+    }, (e) => {
+      void resource.refresh();
+      return failure(e, "Couldn’t create this goal. Check your entries.", true);
+    });
   }
 
-  async function build(goalId: string) {
-    setBusy(true);
-    try {
-      setPlan(await api.buildPlan(goalId));
-    } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Could not build plan");
-    } finally {
-      setBusy(false);
-    }
+  function build(id: string) {
+    setNotice("");
+    setPlan(undefined);
+    void action.run(id, async () => setPlan(await api.buildPlan(id)),
+      (e) => failure(e, "Couldn’t build the plan. Check this goal and try again.", true));
   }
 
+  const editing = newGoal || resource.data?.length === 0;
   return (
-    <ScrollView
-      style={styles.root}
-      contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={busy} onRefresh={load} tintColor={colors.accent} />}
-    >
-      <Text style={styles.h1}>Goals</Text>
-      <Text style={styles.lede}>Set a target. Plan from real cash flow.</Text>
-
-      <View style={styles.card}>
-        <Text style={styles.cardTitle}>New goal</Text>
-        <TextInput
-          style={styles.input}
-          value={name}
-          onChangeText={setName}
-          placeholder="Goal name"
-          placeholderTextColor={colors.muted}
-        />
-        <TextInput
-          style={styles.input}
-          value={target}
-          onChangeText={setTarget}
-          keyboardType="decimal-pad"
-          placeholder="Target amount"
-          placeholderTextColor={colors.muted}
-        />
-        <Pressable style={styles.button} onPress={create} disabled={busy || !householdId}>
-          <Text style={styles.buttonText}>Add goal</Text>
-        </Pressable>
-      </View>
-
-      {goals.map((g) => {
-        const pct = Math.min(
-          100,
-          (Number(g.current_amount) / Math.max(Number(g.target_amount), 1)) * 100,
-        );
-        return (
-          <View style={styles.card} key={g.id}>
-            <Text style={styles.title}>{g.name}</Text>
-            <Text style={styles.muted}>
-              {money(g.current_amount)} / {money(g.target_amount)}
-            </Text>
-            <View style={styles.barTrack}>
-              <View style={[styles.barFill, { width: `${pct}%` }]} />
-            </View>
-            <Pressable style={styles.secondary} onPress={() => build(g.id)}>
-              <Text style={styles.secondaryText}>Build plan</Text>
-            </Pressable>
+    <Page title="Goals" resource={resource} blocked={action.busy}>
+      <Notice message={notice} info />
+      {editing ? (
+        <View style={ui.form}>
+          <Text style={ui.heading} accessibilityRole="header">New goal</Text>
+          <Field label="Goal name" placeholder="Emergency fund" maxLength={120} value={name}
+            onChangeText={(text) => { setName(text); action.setError(""); }}
+            editable={!action.busy} ref={nameInput} onSubmitEditing={() => targetInput.current?.focus()} returnKeyType="next" />
+          <View style={ui.row}>
+            {["CAD", "USD"].map((code) => <Choice label={code} key={code} selected={code === currency}
+              disabled={action.busy} onPress={() => setCurrency(code)} />)}
           </View>
-        );
-      })}
-
-      {plan && (
-        <View style={styles.card}>
-          <Text style={styles.title}>Plan</Text>
-          <Text style={styles.muted}>{plan.summary}</Text>
-          <Text style={styles.muted}>
-            Monthly needed: {money(plan.monthly_surplus_needed)}
-          </Text>
-          {plan.items.map((item) => (
-            <Text key={item.id} style={styles.item}>
-              · {item.action}: {money(item.amount)} — {item.rationale}
-            </Text>
-          ))}
+          <Field label={`Target amount in ${currency}`} placeholder="0.00" ref={targetInput} value={target}
+            editable={!action.busy} onChangeText={(text) => { setTarget(text); action.setError(""); }}
+            keyboardType="decimal-pad" onSubmitEditing={create} returnKeyType="done" />
+          <Notice message={action.error} />
+          <Action label="Save goal" onPress={create} busy={action.pending === "create"} disabled={action.busy || resource.busy} />
+          {!!resource.data?.length && <Link label="Cancel" onPress={() => {
+            setNewGoal(false); action.setError("");
+          }} disabled={action.busy} />}
         </View>
+      ) : (
+        <>
+          <Action label="New goal" disabled={action.busy} onPress={() => {
+            setNewGoal(true); setNotice(""); action.setError("");
+          }} />
+          <Notice message={action.error} />
+        </>
       )}
-      {error && <Text style={styles.error}>{error}</Text>}
-      {busy && goals.length === 0 && <ActivityIndicator color={colors.accent} />}
-    </ScrollView>
+      {resource.data?.map((goal) => (
+        <View style={ui.form} key={goal.id}>
+          <GoalLine goal={goal} />
+          {goal.status === "active" ?
+            <Action label={goal.id === plan?.goal_id ? "Update plan" : "Build plan"} secondary
+              busy={action.pending === goal.id} onPress={() => build(goal.id)} disabled={action.busy || !!editing} /> :
+            <Text style={ui.detail}>{goal.status === "completed" ? "Completed" : "Paused"}</Text>}
+          {plan?.goal_id === goal.id && (
+            <>
+              <Text style={ui.heading} accessibilityRole="header">Your plan</Text>
+              <Text style={ui.body}>{plan.summary}</Text>
+              <Text style={ui.amount}>{money(plan.monthly_surplus_needed, goal.currency)} needed per month</Text>
+              {plan.items.map((item) => (
+                <View key={item.id} style={ui.entry}>
+                  <Text style={ui.title}>{item.action === "save" ? "Save" : "Reduce spending by"} {money(item.amount, goal.currency)}</Text>
+                  <Text style={ui.detail}>{item.rationale}</Text>
+                </View>
+              ))}
+            </>
+          )}
+        </View>
+      ))}
+    </Page>
   );
 }
-
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: 16, paddingBottom: 40 },
-  h1: { color: colors.text, fontSize: 26, fontWeight: "700", letterSpacing: -0.4 },
-  lede: { color: colors.muted, marginBottom: 14, marginTop: 2 },
-  card: {
-    backgroundColor: colors.card,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 16,
-    marginBottom: 12,
-  },
-  cardTitle: { color: colors.muted, fontWeight: "600", marginBottom: 10, fontSize: 13 },
-  input: {
-    backgroundColor: "#fff",
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    borderRadius: 12,
-    color: colors.text,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-    marginBottom: 10,
-  },
-  title: { color: colors.text, fontWeight: "700", fontSize: 16 },
-  muted: { color: colors.muted, marginTop: 4, fontSize: 13 },
-  item: { color: colors.text, marginTop: 6, fontSize: 13 },
-  barTrack: {
-    height: 6,
-    borderRadius: 5,
-    backgroundColor: colors.border,
-    marginTop: 12,
-    overflow: "hidden",
-  },
-  barFill: { height: "100%", backgroundColor: colors.accent, borderRadius: 5 },
-  button: {
-    backgroundColor: colors.accent,
-    borderRadius: 999,
-    paddingVertical: 14,
-    alignItems: "center",
-    marginTop: 4,
-  },
-  secondary: {
-    marginTop: 14,
-    borderRadius: 999,
-    paddingVertical: 12,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-  },
-  buttonText: { color: "#1a1814", fontWeight: "700" },
-  secondaryText: { color: colors.text, fontWeight: "600" },
-  error: { color: colors.danger, marginTop: 12 },
-});

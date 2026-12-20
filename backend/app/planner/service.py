@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connections.models import Account, BankConnection, Transaction
+from app.connections.reporting import cash_scope
 from app.connections.service import user_in_household
 from app.enrichment.models import Category, TransactionEnrichment
 from app.enrichment.service import ensure_default_categories
@@ -14,22 +15,24 @@ from app.planner.engine import project_goal, recommend_cuts, simulate_scenario
 from app.planner.models import Goal, Plan, PlanItem
 
 
-async def monthly_surplus(db: AsyncSession, household_id: uuid.UUID) -> Decimal:
+async def monthly_surplus(
+    db: AsyncSession, household_id: uuid.UUID, currency: str = "CAD"
+) -> Decimal:
     start = date.today().replace(day=1)
     result = await db.execute(
         select(func.coalesce(func.sum(Transaction.amount), 0))
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
-        .where(BankConnection.household_id == household_id, Transaction.date >= start)
+        .where(cash_scope(household_id, currency, start))
     )
     return quantize_money(Decimal(result.scalar_one()))
 
 
 async def category_spend_map(
-    db: AsyncSession, household_id: uuid.UUID
+    db: AsyncSession, household_id: uuid.UUID, currency: str = "CAD"
 ) -> dict[str, Decimal]:
     await ensure_default_categories(db)
-    start = date.today() - timedelta(days=30)
+    start = date.today() - timedelta(days=29)
     result = await db.execute(
         select(Category.slug, func.sum(Transaction.amount))
         .join(TransactionEnrichment, TransactionEnrichment.category_id == Category.id)
@@ -37,8 +40,7 @@ async def category_spend_map(
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
         .where(
-            BankConnection.household_id == household_id,
-            Transaction.date >= start,
+            cash_scope(household_id, currency, start),
             Transaction.amount < 0,
         )
         .group_by(Category.slug)
@@ -168,23 +170,23 @@ async def delete_goal(db: AsyncSession, goal: Goal) -> None:
 
 
 async def generate_plan(db: AsyncSession, goal: Goal) -> Plan:
-    surplus = await monthly_surplus(db, goal.household_id)
+    surplus = await monthly_surplus(db, goal.household_id, goal.currency)
     projection = project_goal(
         goal.target_amount, goal.current_amount, goal.target_date, surplus
     )
-    spend = await category_spend_map(db, goal.household_id)
-    cuts = recommend_cuts(spend, projection.gap) if projection.gap > 0 else []
+    spend = await category_spend_map(db, goal.household_id, goal.currency)
+    cuts = recommend_cuts(spend, projection.gap, currency=goal.currency) if projection.gap > 0 else []
 
     categories = {
         c.slug: c for c in (await db.execute(select(Category))).scalars()
     }
-    needed = format_money(projection.monthly_needed)
+    needed = format_money(projection.monthly_needed, goal.currency)
     summary = (
         f"Need {needed}/month. "
         + (
             "On track with current surplus."
             if projection.on_track
-            else f"Shortfall of {format_money(projection.gap)}/month - suggested cuts below."
+            else f"Shortfall of {format_money(projection.gap, goal.currency)}/month - suggested cuts below."
         )
     )
     plan = Plan(
@@ -227,13 +229,14 @@ async def run_scenario(
     income_delta: Decimal,
     expense_delta: Decimal,
 ) -> dict:
-    surplus = await monthly_surplus(db, household_id)
+    surplus = await monthly_surplus(db, household_id, goal.currency)
     new_surplus = simulate_scenario(surplus, income_delta, expense_delta)
     projection = project_goal(
         goal.target_amount, goal.current_amount, goal.target_date, new_surplus
     )
     return {
         "current_surplus": surplus,
+        "currency": goal.currency,
         "scenario_surplus": new_surplus,
         "monthly_needed": projection.monthly_needed,
         "projected_completion": projection.projected_completion,

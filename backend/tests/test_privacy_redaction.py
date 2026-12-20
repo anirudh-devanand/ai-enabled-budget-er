@@ -69,7 +69,7 @@ def test_sanitize_spending_drops_category_ids():
         "get_spending_summary",
         [{"category_id": uuid4(), "name": "Dining", "amount": "12.00"}],
     )
-    assert safe == [{"name": "Dining", "amount": "12.00"}]
+    assert safe == [{"name": "Dining", "amount": "12.00", "currency": "CAD"}]
 
 
 def test_sanitize_for_llm_scrubs_pan_in_messages():

@@ -1,33 +1,33 @@
-export function money(amount: string | number, currency = "CAD"): string {
+/** A missing balance and an unrecognised currency must never look like zero CAD. */
+export function money(amount: string | number | null | undefined, currency: string): string {
+  const code = currency?.trim().toUpperCase();
+  if (!code || !/^[A-Z]{3}$/.test(code) || code === "XXX") return "Currency unavailable";
+  if (amount == null || !String(amount).trim() || !Number.isFinite(Number(amount))) {
+    return "Unavailable";
+  }
   return new Intl.NumberFormat("en-CA", {
     style: "currency",
-    currency,
+    currency: code,
+    currencyDisplay: "code",
   }).format(Number(amount));
 }
 
-/** Mobile-first premium palette — metallic gold on warm charcoal/cream. */
 export const colors = {
-  bg: "#f6f4ef",
-  card: "#ffffff",
-  border: "#e2ddd2",
-  borderStrong: "#c9c1b0",
-  text: "#1a1814",
-  muted: "#6b655a",
-  accent: "#b8953d",
-  accentSoft: "#f3ead5",
-  accentHover: "#9a7a2e",
-  goldDeep: "#8a6b28",
-  goldBright: "#c9a84a",
-  goldShine: "#e8d5a3",
-  danger: "#c23b3b",
-  dangerSoft: "#fdeeee",
-  positive: "#2f6b4f",
-  tabBar: "#ffffff",
-  authBg: "#141210",
-  authCard: "#1c1915",
-  authBorder: "#3a3428",
-  authMuted: "#a39a88",
-  authText: "#f5f1e8",
+  bg: "#F5F4F1",
+  sand: "#E7DAC4",
+  card: "#FFFFFF",
+  border: "#E7E4DE",
+  borderStrong: "#8E8B84",
+  text: "#22221F",
+  muted: "#625F57",
+  accent: "#1C1C1A",
+  accentSoft: "#EDEAE4",
+  mint: "#F2ECD9",
+  gold: "#D5AB55",
+  warning: "#814907",
+  danger: "#A02D32",
+  dangerSoft: "#FFF1EE",
+  positive: "#11624D",
 };
 
 export type CategoryKey =
@@ -50,12 +50,12 @@ export const CATEGORY_META: Record<
   string,
   { key: CategoryKey; bg: string; match: RegExp }
 > = {
-  income: { key: "income", bg: "#f3ead5", match: /income/i },
-  transfers: { key: "transfers", bg: "#eeeae3", match: /transfer/i },
-  groceries: { key: "groceries", bg: "#efe9dc", match: /grocer/i },
+  income: { key: "income", bg: "#BDEAD2", match: /income/i },
+  transfers: { key: "transfers", bg: "#DDEBF4", match: /transfer/i },
+  groceries: { key: "groceries", bg: "#E1F2E0", match: /grocer/i },
   dining: { key: "dining", bg: "#f2ebe0", match: /dining|takeout|food/i },
-  transport: { key: "transport", bg: "#ebe8e1", match: /transport|transit|gas/i },
-  housing: { key: "housing", bg: "#f0e8dc", match: /housing|rent|mortgage/i },
+  transport: { key: "transport", bg: "#DBEDE8", match: /transport|transit|gas/i },
+  housing: { key: "housing", bg: "#E2EAF6", match: /housing|rent|mortgage/i },
   utilities: { key: "utilities", bg: "#efe9d8", match: /utilit|bill/i },
   subscriptions: { key: "subscriptions", bg: "#ebe6df", match: /subscription/i },
   shopping: { key: "shopping", bg: "#f1e8e4", match: /shop/i },

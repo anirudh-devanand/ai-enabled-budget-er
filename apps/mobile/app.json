@@ -2,6 +2,14 @@
   "expo": {
     "name": "Woney",
     "slug": "woney",
+    "owner": "woneyai",
+    "platforms": ["ios", "android"],
+    "updates": {
+      "url": "https://u.expo.dev/4e4409c9-709d-47df-be01-1da0d0180523"
+    },
+    "runtimeVersion": {
+      "policy": "sdkVersion"
+    },
     "version": "0.2.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
@@ -10,7 +18,7 @@
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#141210"
+      "backgroundColor": "#22221F"
     },
     "ios": {
       "bundleIdentifier": "ai.woney.app",
@@ -22,7 +30,12 @@
       "versionCode": 1,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
-        "backgroundColor": "#141210"
+        "backgroundColor": "#22221F"
+      }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "4e4409c9-709d-47df-be01-1da0d0180523"
       }
     }
   }

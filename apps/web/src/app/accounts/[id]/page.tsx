@@ -5,16 +5,14 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import type {
   AccountDetailResponse,
-  AccountResponse,
   HoldingResponse,
-  TransactionResponse,
 } from "@woney/api-client";
 import { FadeIn } from "@/components/MotionEnter";
 import { AccountDetailSkeleton } from "@/components/Skeleton";
 import { AppShell, CategoryIcon } from "@/components/ui";
 import { api } from "@/lib/api";
 import { isUnauthorized, userFacingError } from "@/lib/errors";
-import { formatMoney } from "@/lib/ui";
+import { formatMoney, isInvestment, needsSync } from "@/lib/ui";
 
 export default function AccountDetailPage() {
   const router = useRouter();
@@ -27,66 +25,38 @@ export default function AccountDetailPage() {
   const [notes, setNotes] = useState("");
   const [toast, setToast] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [canEdit, setCanEdit] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [holdingError, setHoldingError] = useState(false);
 
   const load = useCallback(async () => {
-    const households = await api.listHouseholds();
-    const hid = households[0]?.id ?? null;
-    setHouseholdId(hid);
-    if (!hid) return;
-
+    setError(null);
+    setHoldingError(false);
     try {
-      const detail = await api.getAccount(accountId);
+      const [households, detail] = await Promise.all([api.listHouseholds(), api.getAccount(accountId)]);
+      setHouseholdId(households[0]?.id ?? null);
       setAccount(detail);
       setNickname(detail.nickname || "");
       setNotes(detail.notes || "");
-      setCanEdit(true);
-      setError(null);
-      if (detail.type === "investment") {
-        const holds = await api.listAccountHoldings(accountId).catch(() => ({ items: [] }));
-        setHoldings(holds.items);
-      } else {
-        setHoldings([]);
-      }
-    } catch {
-      // Fallback when detail endpoint isn't deployed yet.
-      const [accs, txns] = await Promise.all([
-        api.listAccounts(hid),
-        api.listTransactions(hid, 80).catch(() => ({ items: [], total: 0 })),
-      ]);
-      const match = accs.find((a: AccountResponse) => a.id === accountId);
-      if (!match) {
-        setError("Account not found");
-        return;
-      }
-      const recent: TransactionResponse[] = txns.items.filter(
-        (t) => t.account_id === accountId,
-      );
-      setAccount({
-        ...match,
-        display_name: match.display_name || match.name,
-        recent_transactions: recent,
-      });
-      setNickname(match.nickname || "");
-      setNotes(match.notes || "");
-      setCanEdit(false);
-      setError(null);
       setHoldings([]);
-    }
-  }, [accountId]);
-
-  useEffect(() => {
-    load().catch((err) => {
+      if (isInvestment(detail)) {
+        try {
+          setHoldings((await api.listAccountHoldings(accountId)).items);
+        } catch (err) {
+          if (isUnauthorized(err)) throw err;
+          setHoldingError(true);
+        }
+      }
+    } catch (err) {
       if (isUnauthorized(err)) router.replace("/login");
-      else setError("Could not load account");
-    });
-  }, [load, router]);
+      else setError(userFacingError(err, "We couldn’t load this account."));
+    }
+  }, [accountId, router]);
+
+  useEffect(() => { void load(); }, [load]);
 
   async function save() {
-    if (!canEdit) {
-      setToast("Account editing needs a backend update — redeploy the API first.");
-      return;
-    }
+    if (saving) return;
+    setSaving(true);
     try {
       const updated = await api.updateAccount(accountId, {
         nickname: nickname.trim() || null,
@@ -98,13 +68,15 @@ export default function AccountDetailPage() {
     } catch (err) {
       if (isUnauthorized(err)) router.replace("/login");
       else setToast(userFacingError(err, "Could not save changes. Please try again."));
+    } finally {
+      setSaving(false);
     }
   }
 
   if (error) {
     return (
       <AppShell householdId={householdId} onRefresh={load}>
-        <p className="error">{error}</p>
+        <p className="error" role="alert">{error} <button className="btn btn-ghost" onClick={load}>Try again</button></p>
         <Link href="/dashboard" className="btn btn-ghost" style={{ textDecoration: "none" }}>
           Back to home
         </Link>
@@ -143,11 +115,15 @@ export default function AccountDetailPage() {
 
         <div className="hero-balance">
           <div className="label">Balance</div>
-          <div className="amount">{formatMoney(account.balance, account.currency)}</div>
-          <div className="meta">{account.currency}</div>
+          <div className="amount">{account.provider === "csv" ? "Activity only" : formatMoney(account.balance, account.currency)}</div>
+          <div className="meta">
+            {account.provider === "csv" ? "This statement includes transactions only." :
+              needsSync(account) ? "Refresh needed" : account.provider === "demo" ? "Demo account" :
+              account.last_synced_at && "Updated " + new Date(account.last_synced_at).toLocaleString("en-CA")}
+          </div>
         </div>
 
-        <div className="tile" style={{ maxWidth: 480, marginBottom: 24 }}>
+        <form className="tile" style={{ marginBottom: 24 }} onSubmit={e => { e.preventDefault(); void save(); }}>
           <h2>Account details</h2>
           <div className="field" style={{ marginTop: 12 }}>
             <label htmlFor="nick">Nickname</label>
@@ -155,7 +131,7 @@ export default function AccountDetailPage() {
               id="nick"
               value={nickname}
               onChange={(e) => setNickname(e.target.value)}
-              disabled={!canEdit}
+              disabled={saving}
             />
           </div>
           <div className="field">
@@ -164,25 +140,26 @@ export default function AccountDetailPage() {
               id="notes"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              disabled={!canEdit}
+              disabled={saving}
             />
           </div>
-          <button type="button" className="btn btn-primary" onClick={save}>
-            Save
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? "Saving…" : "Save"}
           </button>
-        </div>
+        </form>
 
+        {holdingError && <p className="error" role="alert">Holdings couldn’t load. <button className="btn btn-ghost" onClick={load}>Try again</button></p>}
         {holdings.length > 0 && (
           <>
             <div className="section-title">Holdings</div>
             <div className="list-card" style={{ marginBottom: 24 }}>
               {holdings.map((h) => (
-                <div className="txn-row" key={h.id}>
+                <div className="book-row holding" key={h.id}>
                   <div className="txn-meta">
                     <div className="name">{h.symbol}</div>
                     <div className="sub">
                       {h.name || "Position"}
-                      {Number(h.quantity) ? ` · ${Number(h.quantity).toLocaleString()} sh` : ""}
+                      {Number(h.quantity) ? ` · ${Number(h.quantity).toLocaleString("en-CA", { maximumFractionDigits: 8 })} units` : ""}
                       {h.price != null ? ` · ${formatMoney(h.price, h.currency)}` : ""}
                     </div>
                   </div>

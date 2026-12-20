@@ -1,6 +1,6 @@
 import calendar
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.budgets.models import Budget, BudgetCategory, BudgetPeriod
 from app.connections.models import Account, BankConnection, Transaction
+from app.connections.reporting import cash_scope
 from app.connections.service import user_in_household
 from app.enrichment.models import TransactionEnrichment
 from app.enrichment.service import ensure_default_categories
@@ -22,9 +23,9 @@ def month_bounds(ref: date | None = None) -> tuple[date, date]:
 
 
 async def create_budget(
-    db: AsyncSession, household_id: uuid.UUID, name: str, mode: str
+    db: AsyncSession, household_id: uuid.UUID, name: str, mode: str, currency: str = "CAD"
 ) -> Budget:
-    budget = Budget(household_id=household_id, name=name, mode=mode)
+    budget = Budget(household_id=household_id, name=name, currency=currency, mode=mode)
     db.add(budget)
     await db.flush()
     start, end = month_bounds()
@@ -36,12 +37,11 @@ async def create_budget(
 
 
 async def propose_budget_from_history(
-    db: AsyncSession, household_id: uuid.UUID, name: str = "Suggested budget"
+    db: AsyncSession, household_id: uuid.UUID, name: str = "Suggested budget", currency: str = "CAD"
 ) -> Budget:
     """Create a flexible budget with category targets from last 90 days of spend."""
     await ensure_default_categories(db)
-    start_hist = date.today().replace(day=1)
-    # Look back ~3 months by using a wide window on transaction dates.
+    start_hist = date.today() - timedelta(days=89)
     result = await db.execute(
         select(
             TransactionEnrichment.category_id,
@@ -51,18 +51,15 @@ async def propose_budget_from_history(
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
         .where(
-            BankConnection.household_id == household_id,
+            cash_scope(household_id, currency, start_hist),
             TransactionEnrichment.category_id.is_not(None),
             Transaction.amount < 0,
-            Transaction.date >= start_hist.replace(month=max(1, start_hist.month - 2))
-            if start_hist.month > 2
-            else start_hist.replace(year=start_hist.year - 1, month=start_hist.month + 10),
         )
         .group_by(TransactionEnrichment.category_id)
     )
     spends = {cat_id: abs(total or Decimal("0")) for cat_id, total in result.all()}
 
-    budget = Budget(household_id=household_id, name=name, mode="flexible")
+    budget = Budget(household_id=household_id, name=name, currency=currency, mode="flexible")
     db.add(budget)
     await db.flush()
     start, end = month_bounds()
@@ -171,9 +168,8 @@ async def budget_status(db: AsyncSession, budget: Budget) -> list[dict]:
                 .join(Account, Account.id == Transaction.account_id)
                 .join(BankConnection, BankConnection.id == Account.connection_id)
                 .where(
-                    BankConnection.household_id == budget.household_id,
+                    cash_scope(budget.household_id, budget.currency, period.start_date),
                     TransactionEnrichment.category_id == bc.category_id,
-                    Transaction.date >= period.start_date,
                     Transaction.date <= period.end_date,
                     Transaction.amount < 0,
                 )

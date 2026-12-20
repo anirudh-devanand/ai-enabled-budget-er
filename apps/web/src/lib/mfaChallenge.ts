@@ -2,11 +2,6 @@ import type { MfaChallengeResponse } from "@woney/api-client";
 
 export const MFA_CHALLENGE_KEY = "woney.mfa_challenge";
 
-/** Query keys for durable OAuth → MFA handoff (sessionStorage alone is unreliable). */
-export const MFA_QUERY_CHALLENGE = "challenge";
-export const MFA_QUERY_METHOD = "method";
-export const MFA_QUERY_TOTP = "totp";
-
 /** Matches backend `mfa_challenge_minutes` default (5). */
 export const MFA_CHALLENGE_TTL_FALLBACK_SECONDS = 300;
 
@@ -18,7 +13,7 @@ export function storeMfaChallenge(result: MfaChallengeResponse) {
   try {
     sessionStorage.setItem(MFA_CHALLENGE_KEY, JSON.stringify(result));
   } catch {
-    /* private mode / quota — URL handoff still works */
+    /* The handoff checks that storage succeeded. */
   }
 }
 
@@ -43,13 +38,12 @@ export function clearMfaChallenge() {
   }
 }
 
-/** Build `/login/mfa?...` with short-lived challenge JWT (and light UX hints). */
+/** Keep the temporary challenge inside this tab, out of browser history. */
 export function mfaChallengeHref(result: MfaChallengeResponse): string {
-  const q = new URLSearchParams();
-  q.set(MFA_QUERY_CHALLENGE, result.challenge_token);
-  if (result.primary_method) q.set(MFA_QUERY_METHOD, result.primary_method);
-  if (result.totp_available) q.set(MFA_QUERY_TOTP, "1");
-  return `/login/mfa?${q.toString()}`;
+  storeMfaChallenge(result);
+  return readMfaChallenge()?.challenge_token === result.challenge_token
+    ? "/login/mfa"
+    : loginWithMfaTimeoutHref("Enable browser storage and sign in again.");
 }
 
 export function loginWithMfaTimeoutHref(message = MFA_TIMEOUT_MESSAGE): string {
@@ -72,7 +66,7 @@ export function mfaChallengeExpiresAtMs(challengeToken: string): number | null {
 
 /**
  * Absolute expiry for the MFA page timer.
- * Prefer JWT exp (works for URL-only handoff); else expires_in_seconds from now.
+ * Prefer JWT exp; else expires_in_seconds from now.
  */
 export function resolveMfaExpiresAtMs(
   challenge: Pick<MfaChallengeResponse, "challenge_token" | "expires_in_seconds">,
@@ -95,33 +89,4 @@ export function isMfaChallengeExpiredError(message: string | null | undefined): 
     lower.includes("expired challenge") ||
     (lower.includes("expired") && lower.includes("sign in again"))
   );
-}
-
-function methodFromParam(raw: string | null): MfaChallengeResponse["primary_method"] {
-  if (raw === "email" || raw === "totp" || raw === "inline") return raw;
-  return "email";
-}
-
-/** Prefer sessionStorage (full payload, may include dev_code); fall back to URL token. */
-export function resolveMfaChallenge(
-  params: Pick<URLSearchParams, "get"> | null | undefined,
-): MfaChallengeResponse | null {
-  const token = params?.get(MFA_QUERY_CHALLENGE)?.trim() || null;
-  const stored = readMfaChallenge();
-
-  if (stored?.challenge_token) {
-    if (!token || stored.challenge_token === token) {
-      return stored;
-    }
-  }
-
-  if (!token) return null;
-
-  return {
-    mfa_required: true,
-    challenge_token: token,
-    primary_method: methodFromParam(params?.get(MFA_QUERY_METHOD) ?? null),
-    totp_available: params?.get(MFA_QUERY_TOTP) === "1",
-    message: "Enter the verification code to finish signing in.",
-  };
 }

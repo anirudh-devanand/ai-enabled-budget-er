@@ -1,6 +1,6 @@
 "use client";
 
-import { motion, useReducedMotion } from "motion/react";
+import { motion } from "motion/react";
 
 type Option<T extends string> = {
   value: T;
@@ -21,22 +21,21 @@ export function Segmented<T extends string>({
   value: T;
   onChange: (value: T) => void;
 }) {
-  const reduce = useReducedMotion();
+
 
   return (
-    <div className="segmented" role="tablist" aria-label={ariaLabel}>
+    <div className="segmented" role="group" aria-label={ariaLabel}>
       {options.map((opt) => {
         const active = opt.value === value;
         return (
           <button
             key={opt.value}
             type="button"
-            role="tab"
-            aria-selected={active}
-            className={`seg-btn${active ? " active" : ""}${active && !reduce ? " has-motion-indicator" : ""}`}
+            aria-pressed={active}
+            className={`seg-btn${active ? " active" : ""}${active ? " has-motion-indicator" : ""}`}
             onClick={() => onChange(opt.value)}
           >
-            {active && !reduce ? (
+            {active ? (
               <motion.span
                 layoutId={layoutId}
                 className="seg-active-indicator"

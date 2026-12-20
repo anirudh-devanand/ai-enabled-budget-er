@@ -1,3 +1,5 @@
+import type { AccountResponse } from "@woney/api-client";
+
 export type CategoryKey =
   | "income"
   | "transfers"
@@ -41,8 +43,9 @@ export function categoryMeta(nameOrSlug?: string | null) {
   return key ? CATEGORY_META[key] : CATEGORY_META.other;
 }
 
-export function formatMoney(amount: string | number, currency = "CAD"): string {
-  return new Intl.NumberFormat("en-CA", { style: "currency", currency }).format(Number(amount));
+export function formatMoney(amount: string | number | null, currency = "CAD"): string {
+  if (amount == null || !Number.isFinite(Number(amount)) || currency === "XXX" || !/^[A-Z]{3}$/.test(currency)) return "Unavailable";
+  return new Intl.NumberFormat("en-CA", { style: "currency", currency, currencyDisplay: "code" }).format(Number(amount));
 }
 
 export function passwordScore(password: string): {
@@ -65,4 +68,14 @@ export function passwordScore(password: string): {
   const label =
     score <= 1 ? "Weak" : score === 2 ? "Fair" : score === 3 ? "Good" : "Strong";
   return { score, label, checks };
+}
+
+export function isInvestment(account: AccountResponse) {
+  return account.provider === "snaptrade" || /^(investment|brokerage|securities)$/i.test(account.type);
+}
+
+export function needsSync(account: AccountResponse) {
+  if (account.provider === "demo" || account.provider === "csv") return false;
+  const updated = account.last_synced_at ? Date.parse(account.last_synced_at) : NaN;
+  return account.sync_status !== "active" || !Number.isFinite(updated) || Date.now() - updated >= 86400000;
 }

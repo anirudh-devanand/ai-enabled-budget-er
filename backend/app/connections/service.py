@@ -6,7 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connections.models import Account, BankConnection, Holding, Transaction
-from app.connections.provider import BankProvider, ProviderError, ProviderSnapshot
+from app.connections.provider import BankProvider, ProviderError, ProviderHolding, ProviderSnapshot
 from app.core.security import decrypt_field, decrypt_secret, encrypt_field, encrypt_secret
 from app.enrichment.service import enrich_transactions
 from app.households.models import HouseholdMember
@@ -95,12 +95,17 @@ async def sync_connection(
 ) -> BankConnection:
     try:
         snapshot = await provider.fetch_snapshot(decrypt_secret(connection.login_id_encrypted))
-    except Exception:
+        # If account writes or enrichment fail, discard the entire batch
+        # without expiring the other connections awaiting sync in this session.
+        async with db.begin_nested():
+            new_transactions = await _apply_snapshot(db, connection, snapshot)
+            await enrich_transactions(db, connection.household_id, new_transactions)
+    except Exception as exc:
         connection.status = "error"
         await db.commit()
-        raise
-    new_transactions = await _apply_snapshot(db, connection, snapshot)
-    await enrich_transactions(db, connection.household_id, new_transactions)
+        if isinstance(exc, ProviderError):
+            raise
+        raise ProviderError("Could not refresh this connection. Try syncing again.") from exc
     connection.institution_name = snapshot.institution_name
     connection.status = "active"
     connection.last_synced_at = datetime.now(UTC)
@@ -119,6 +124,8 @@ async def _apply_snapshot(
             await db.execute(select(Account).where(Account.connection_id == connection.id))
         ).scalars()
     }
+    if len({a.external_id for a in snapshot.accounts}) != len(snapshot.accounts):
+        raise ProviderError("Duplicate accounts in provider snapshot. Try syncing again.")
     for provider_account in snapshot.accounts:
         account = existing_accounts.get(provider_account.external_id)
         if account is None:
@@ -137,6 +144,7 @@ async def _apply_snapshot(
             account.name = provider_account.name
             account.type = provider_account.type
             account.balance = provider_account.balance
+            account.balance_verified = True
             account.currency = provider_account.currency
 
         existing_ids = {
@@ -150,6 +158,7 @@ async def _apply_snapshot(
         for txn in provider_account.transactions:
             if txn.external_id in existing_ids:
                 continue
+            existing_ids.add(txn.external_id)
             row = Transaction(
                 account_id=account.id,
                 external_id=txn.external_id,
@@ -162,7 +171,15 @@ async def _apply_snapshot(
             db.add(row)
             new_transactions.append(row)
 
-        await _upsert_holdings(db, account, provider_account.holdings)
+        if provider_account.holdings is not None:
+            await _upsert_holdings(db, account, provider_account.holdings)
+    # Some institutions stop returning a closed or unlinked account. Keep
+    # its history; a connection-wide success must not renew the old value.
+    if connection.provider in {"plaid", "snaptrade", "flinks"}:
+        for returned in snapshot.accounts:
+            existing_accounts.pop(returned.external_id, None)
+        for missing in existing_accounts.values():
+            missing.balance_verified = False
     await db.flush()
     return new_transactions
 
@@ -170,7 +187,7 @@ async def _apply_snapshot(
 async def _upsert_holdings(
     db: AsyncSession,
     account: Account,
-    holdings: list,
+    holdings: list[ProviderHolding],
 ) -> None:
     existing = {
         h.external_id: h
@@ -194,7 +211,7 @@ async def _upsert_holdings(
                     price=ph.price,
                     market_value=ph.market_value,
                     currency=ph.currency,
-                    as_of=now,
+                    as_of=ph.as_of or now,
                     created_at=now,
                     updated_at=now,
                 )
@@ -206,7 +223,7 @@ async def _upsert_holdings(
             row.price = ph.price
             row.market_value = ph.market_value
             row.currency = ph.currency
-            row.as_of = now
+            row.as_of = ph.as_of or now
             row.updated_at = now
     for ext_id, row in existing.items():
         if ext_id not in seen:
@@ -218,7 +235,8 @@ async def list_holdings_for_account(
 ) -> list[Holding]:
     result = await db.execute(
         select(Holding)
-        .where(Holding.account_id == account_id)
+        .join(Account, Account.id == Holding.account_id)
+        .where(Holding.account_id == account_id, Account.balance_verified.is_(True))
         .order_by(Holding.market_value.desc(), Holding.symbol)
     )
     return list(result.scalars().all())
@@ -231,7 +249,11 @@ async def list_holdings_for_household(
         select(Holding)
         .join(Account, Account.id == Holding.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
-        .where(BankConnection.household_id == household_id)
+        .where(
+            BankConnection.household_id == household_id,
+            Account.hidden.is_(False),
+            Account.balance_verified.is_(True),
+        )
         .order_by(Holding.market_value.desc(), Holding.symbol)
     )
     return list(result.scalars().all())
@@ -436,18 +458,29 @@ async def update_account(
     return account
 
 
-def account_to_response(account: Account, institution_name: str | None = None) -> dict:
+def reported_balance(account: Account, bank: BankConnection) -> Decimal | None:
+    if bank.provider == "csv":
+        return None
+    if not account.balance_verified and bank.provider != "demo":
+        return None
+    return account.balance
+
+
+def account_to_response(account: Account, bank: BankConnection) -> dict:
     return {
         "id": account.id,
         "connection_id": account.connection_id,
         "name": account.name,
         "type": account.type,
         "currency": account.currency,
-        "balance": account.balance,
+        "balance": reported_balance(account, bank),
+        "last_synced_at": bank.last_synced_at,
+        "sync_status": bank.status,
+        "provider": bank.provider,
         "masked_number": account.masked_number,
         "nickname": account.nickname,
         "notes": account_plaintext_notes(account),
         "hidden": account.hidden,
         "display_name": account.nickname or account.name,
-        "institution_name": institution_name,
+        "institution_name": bank.institution_name,
     }

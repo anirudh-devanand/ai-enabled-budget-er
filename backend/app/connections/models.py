@@ -39,7 +39,11 @@ class Account(Base):
     name: Mapped[str] = mapped_column(String(120))
     type: Mapped[str] = mapped_column(String(40))
     currency: Mapped[str] = mapped_column(String(3), default="CAD")
-    balance: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
+    balance: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    # Before revision 0015 a provider's cash, available credit, or a statement's
+    # net change could have been stored as a balance. Keep those records intact
+    # but don't publish them as current valuations until a fresh sync.
+    balance_verified: Mapped[bool] = mapped_column(Boolean, default=True)
     masked_number: Mapped[str | None] = mapped_column(String(8), default=None)
     nickname: Mapped[str | None] = mapped_column(String(120), default=None)
     # Fernet ciphertext (enc:v1:...) — Text for room after encryption.
@@ -84,7 +88,7 @@ class Holding(Base):
     name: Mapped[str | None] = mapped_column(String(200), default=None)
     quantity: Mapped[Decimal] = mapped_column(Numeric(18, 8), default=Decimal("0"))
     price: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), default=None)
-    market_value: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
+    market_value: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
     currency: Mapped[str] = mapped_column(String(3), default="CAD")
     as_of: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

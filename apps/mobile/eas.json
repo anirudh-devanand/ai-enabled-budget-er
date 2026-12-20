@@ -5,25 +5,31 @@
   },
   "build": {
     "development": {
+      "channel": "development",
       "developmentClient": true,
       "distribution": "internal",
       "env": {
-        "EXPO_PUBLIC_API_URL": "http://localhost:8000"
+        "EXPO_PUBLIC_API_URL": "http://localhost:8000",
+        "EXPO_PUBLIC_WEB_URL": "http://localhost:3000"
       }
     },
     "preview": {
+      "channel": "preview",
       "distribution": "internal",
       "android": {
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://ledger-api-ayer.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://ledger-api-ayer.onrender.com",
+        "EXPO_PUBLIC_WEB_URL": "https://woneyai.vercel.app"
       }
     },
     "production": {
+      "channel": "production",
       "autoIncrement": true,
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://ledger-api-ayer.onrender.com"
+        "EXPO_PUBLIC_API_URL": "https://ledger-api-ayer.onrender.com",
+        "EXPO_PUBLIC_WEB_URL": "https://woneyai.vercel.app"
       }
     }
   },

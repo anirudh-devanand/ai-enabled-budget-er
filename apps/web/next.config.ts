@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 
+const apiOrigin = new URL(process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").origin;
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
@@ -22,7 +23,7 @@ const securityHeaders = [
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' data: blob: https:",
       "font-src 'self' data:",
-      "connect-src 'self' https://*.onrender.com https://*.vercel.app https://cdn.plaid.com https://production.plaid.com https://sandbox.plaid.com https://*.plaid.com",
+      `connect-src 'self' ${apiOrigin} https://cdn.plaid.com https://production.plaid.com https://sandbox.plaid.com https://*.plaid.com`,
       "frame-src 'self' https://cdn.plaid.com https://*.plaid.com",
       "frame-ancestors 'none'",
       "base-uri 'self'",
@@ -32,6 +33,7 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  devIndicators: false,
   transpilePackages: ["@woney/api-client"],
   async headers() {
     return [

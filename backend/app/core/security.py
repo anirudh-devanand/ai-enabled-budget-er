@@ -64,21 +64,31 @@ def create_access_token(user_id: uuid.UUID) -> str:
 
 
 def create_mfa_challenge_token(
-    user_id: uuid.UUID, *, expires_at: datetime | None = None
+    user_id: uuid.UUID, *, challenge_id: uuid.UUID, expires_at: datetime
 ) -> str:
-    """Short-lived MFA handoff JWT. Pass expires_at to align with email OTP TTL."""
+    """Bind the handoff to exactly one open challenge, including on resend."""
     settings = get_settings()
-    exp = expires_at or (
-        datetime.now(UTC) + timedelta(minutes=settings.mfa_challenge_minutes)
-    )
-    if exp.tzinfo is None:
-        exp = exp.replace(tzinfo=UTC)
     payload = {
         "sub": str(user_id),
+        "jti": str(challenge_id),
         "type": MFA_CHALLENGE_TOKEN,
-        "exp": exp,
+        "exp": expires_at,
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
+
+
+def decode_mfa_challenge(token: str) -> tuple[uuid.UUID, uuid.UUID] | None:
+    settings = get_settings()
+    try:
+        payload = jwt.decode(
+            token, settings.jwt_secret, algorithms=[settings.jwt_algorithm],
+            options={"require": ["sub", "jti", "exp"]},
+        )
+        if payload.get("type") == MFA_CHALLENGE_TOKEN:
+            return uuid.UUID(payload["sub"]), uuid.UUID(payload["jti"])
+    except (jwt.PyJWTError, ValueError, TypeError):
+        pass
+    return None
 
 
 def decode_token(token: str, expected_type: str) -> uuid.UUID | None:

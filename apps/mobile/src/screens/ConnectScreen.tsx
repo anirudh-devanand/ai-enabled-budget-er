@@ -1,48 +1,76 @@
-import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, Linking, Pressable, Text, View } from "react-native";
+import { api } from "../api";
+import { Action, Icon, Notice, Page, ui } from "../components/Ledger";
+import { connectUrl, syncedAt, type ConnectTab } from "../mobile";
 import { colors } from "../theme";
+import { useAction, useData } from "./data";
 
-const WEB_HINT =
-  process.env.EXPO_PUBLIC_WEB_URL ?? "https://woney-web-blue.vercel.app/connect";
+const options: { id: ConnectTab; name: string; detail: string }[] = [
+  { id: "plaid", name: "Link a bank", detail: "Connect a supported Canadian bank with Plaid." },
+  { id: "brokerages", name: "Link a brokerage", detail: "Import holdings from Wealthsimple or Interactive Brokers with SnapTrade." },
+  { id: "csv", name: "Import a statement", detail: "Upload a CSV file for an account you manage manually." },
+];
 
-export function ConnectScreen() {
+export function ConnectScreen({ householdId, onReturn, onHome }: {
+  householdId: string; onReturn: () => void; onHome: () => void;
+}) {
+  const opening = useAction();
+  const resource = useData(useCallback(() => api.listConnections(householdId), [householdId]));
+  const pending = useRef(false);
+  const [returned, setReturned] = useState(false);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (state) => {
+      if (state !== "active" || !pending.current) return;
+      pending.current = false;
+      setReturned(true);
+      onReturn();
+    });
+    return () => subscription.remove();
+  }, [onReturn]);
+
+  function connect(tab: ConnectTab) {
+    void opening.run(tab, async () => {
+      setReturned(false);
+      const url = connectUrl(tab, process.env.EXPO_PUBLIC_WEB_URL);
+      pending.current = true;
+      await Linking.openURL(url);
+    }, () => {
+      pending.current = false;
+      return "Your browser couldn’t open. Try again or open Connect on the Woney website.";
+    });
+  }
+
   return (
-    <View style={styles.root}>
-      <Text style={styles.h1}>Link a bank</Text>
-      <Text style={styles.lede}>
-        Secure connection through Flinks — Woney never sees your bank password.
-      </Text>
-      <View style={styles.card}>
-        <Text style={styles.body}>
-          Open the web connect flow on this device to link your bank. Accounts and transactions sync
-          to the same household, then show up here.
-        </Text>
-        <Pressable style={styles.button} onPress={() => Linking.openURL(WEB_HINT)}>
-          <Text style={styles.buttonText}>Open web connect</Text>
-        </Pressable>
+    <Page title="Connect" subtitle="Finish in your browser using the same Woney account. Return here to check your connections.">
+      <View style={ui.paper}>
+        {options.map(({ id, name, detail }, index) => (
+          <Pressable key={id} accessibilityRole="link" accessibilityHint="Opens Woney in your browser"
+            accessibilityState={{ busy: opening.pending === id, disabled: opening.busy }}
+            disabled={opening.busy} onPress={() => connect(id)}
+            style={({ pressed }) => [ui.row, ui.entry, !index && { borderTopWidth: 0 }, pressed && { opacity: 0.6 }]}>
+            <View style={[ui.grow, { gap: 3 }]}>
+              <Text style={ui.link}>{opening.pending === id ? "Opening…" : name}</Text>
+              <Text style={ui.detail}>{detail}</Text>
+            </View>
+            <Icon name="external" color={colors.accent} />
+          </Pressable>
+        ))}
       </View>
-      <Text style={styles.muted}>API: {process.env.EXPO_PUBLIC_API_URL ?? "not set"}</Text>
-    </View>
+      <Notice message={opening.error} />
+      <Text accessibilityRole="header" style={ui.heading}>Your connections</Text>
+      <Notice message={resource.error} retry={resource.refresh} />
+      {resource.data?.map((connection) => (
+        <View key={connection.id} style={ui.entry}>
+          <Text style={ui.title}>{connection.institution_name || connection.provider}</Text>
+          <Text style={ui.detail}>{connection.status === "error" ? "Sync failed. Open your account on the website to reconnect."
+            : connection.status === "pending" ? "Sync pending" : syncedAt(connection.last_synced_at)}</Text>
+        </View>
+      ))}
+      {resource.data?.length === 0 && <Text style={ui.detail}>No connections yet. Choose a method above to get started.</Text>}
+      {returned && <Action label="View accounts" onPress={onHome} />}
+      <Action label="Check connections" secondary busy={resource.busy} onPress={onReturn} />
+    </Page>
   );
 }
-
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.bg, padding: 16 },
-  h1: { color: colors.text, fontSize: 26, fontWeight: "700", letterSpacing: -0.4 },
-  lede: { color: colors.muted, marginBottom: 14, marginTop: 2 },
-  card: {
-    backgroundColor: colors.card,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 18,
-  },
-  body: { color: colors.text, lineHeight: 22, marginBottom: 18 },
-  button: {
-    backgroundColor: colors.accent,
-    borderRadius: 999,
-    paddingVertical: 14,
-    alignItems: "center",
-  },
-  buttonText: { color: "#1a1814", fontWeight: "700" },
-  muted: { color: colors.muted, marginTop: 20, fontSize: 12 },
-});

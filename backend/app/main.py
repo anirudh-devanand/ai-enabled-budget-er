@@ -1,6 +1,7 @@
+import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
@@ -20,6 +21,7 @@ from app.planner.router import router as goals_router
 from app.users.router import router as users_router
 
 settings = get_settings()
+READINESS_TIMEOUT_SECONDS = 3.0
 
 
 @asynccontextmanager
@@ -62,11 +64,16 @@ app.include_router(notifications_router)
 app.include_router(ops_router)
 
 
+@app.get("/livez", tags=["ops"])
+async def livez() -> dict:
+    """Process liveness only. Hosting readiness should continue using /healthz."""
+    return {"status": "ok"}
+
+
+@app.head("/healthz", include_in_schema=False)
 @app.get("/healthz", tags=["ops"])
 async def healthz() -> dict:
-    """Liveness + non-secret config flags (helps verify Render env vars)."""
-    from fastapi import HTTPException
-
+    """Bounded readiness probe, including database connectivity."""
     s = get_settings()
     flags = {
         "plaid_configured": s.plaid_configured,
@@ -81,8 +88,14 @@ async def healthz() -> dict:
         "email_configured": bool(s.resend_api_key and s.email_from),
     }
     try:
-        async with get_engine().connect() as conn:
-            await conn.execute(text("SELECT 1"))
+        # Render must receive a response within five seconds. Bound the
+        # connection pool wait as well as the query. No account data is read.
+        async with asyncio.timeout(READINESS_TIMEOUT_SECONDS):
+            async with get_engine().connect() as conn:
+                if conn.dialect.name == "postgresql":
+                    await conn.execute(text("SELECT balance_verified FROM accounts LIMIT 0"))
+                else:
+                    await conn.execute(text("SELECT 1"))
         return {"status": "ok", "database": "up", **flags}
     except Exception as exc:
         raise HTTPException(

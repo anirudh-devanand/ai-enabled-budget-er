@@ -5,9 +5,29 @@ so the aggregator can be swapped (or mixed) later without touching sync logic.
 """
 
 from dataclasses import dataclass, field
-from datetime import date
-from decimal import Decimal
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from typing import Protocol
+
+
+def currency_code(value: object, fallback: str = "XXX") -> str:
+    """Use ISO 4217 XXX when the source doesn't specify a currency."""
+    if isinstance(value, dict):
+        value = value.get("code")
+    if not isinstance(value, str):
+        return fallback
+    code = value.strip().upper()
+    return code if len(code) == 3 and code.isascii() and code.isalpha() else fallback
+
+
+def decimal_or_none(value: object) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return amount if amount.is_finite() else None
 
 
 class ProviderError(Exception):
@@ -36,8 +56,9 @@ class ProviderHolding:
     name: str | None
     quantity: Decimal
     price: Decimal | None
-    market_value: Decimal
+    market_value: Decimal | None
     currency: str
+    as_of: datetime | None = None
 
 
 @dataclass
@@ -46,10 +67,12 @@ class ProviderAccount:
     name: str
     type: str
     currency: str
-    balance: Decimal
+    balance: Decimal | None
     masked_number: str | None = None
     transactions: list[ProviderTransaction] = field(default_factory=list)
-    holdings: list[ProviderHolding] = field(default_factory=list)
+    # None means the brokerage did not expose positions. An empty list means
+    # an authoritative snapshot in which no positions remain.
+    holdings: list[ProviderHolding] | None = None
 
 
 @dataclass

@@ -1,267 +1,210 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  RefreshControl,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import type {
-  AccountResponse,
-  GoalResponse,
-  HouseholdResponse,
-  TransactionResponse,
-} from "@woney/api-client";
+import { useCallback, useState } from "react";
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { balanceGroups, type AccountResponse, type HouseholdResponse } from "@woney/api-client";
 import { api } from "../api";
-import { CategoryIcon } from "../components/ui";
+import { Action, GoalLine, Icon, Link, Masked, Page, TransactionLine, ui } from "../components/Ledger";
+import { isInvestment, outdated, syncedAt } from "../mobile";
 import { colors, money } from "../theme";
+import { useData } from "./data";
 
 type Props = {
+  household: HouseholdResponse;
   onOpenConnect: () => void;
   onOpenGoals: () => void;
+  onOpenActivity: () => void;
+  onOpenCashFlow: () => void;
 };
 
-export function HomeScreen({ onOpenConnect, onOpenGoals }: Props) {
-  const [household, setHousehold] = useState<HouseholdResponse | null>(null);
-  const [accounts, setAccounts] = useState<AccountResponse[]>([]);
-  const [goals, setGoals] = useState<GoalResponse[]>([]);
-  const [txns, setTxns] = useState<TransactionResponse[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(true);
-
-  const load = useCallback(async () => {
-    setError(null);
-    try {
-      const households = await api.listHouseholds();
-      const first = households[0] ?? null;
-      setHousehold(first);
-      if (!first) {
-        setAccounts([]);
-        setGoals([]);
-        setTxns([]);
-        return;
-      }
-      const [accs, list, gs] = await Promise.all([
-        api.listAccounts(first.id),
-        api.listTransactions(first.id, 12),
-        api.listGoals(first.id).catch(() => [] as GoalResponse[]),
-      ]);
-      setAccounts(accs);
-      setTxns(list.items);
-      setGoals(gs.filter((g) => g.status === "active").slice(0, 2));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load");
-    } finally {
-      setBusy(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  const net = accounts.reduce((s, a) => s + Number(a.balance), 0);
-
-  if (busy && accounts.length === 0) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator color={colors.accent} />
-      </View>
-    );
-  }
+export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivity, onOpenCashFlow }: Props) {
+  const { width, fontScale } = useWindowDimensions();
+  const resource = useData(useCallback(async () => {
+    const [accounts, list, goals, investments] = await Promise.all([
+      api.listAccounts(household.id),
+      api.listTransactions(household.id, 5).catch(() => null),
+      api.listGoals(household.id).catch(() => null),
+      api.listHoldings(household.id).catch(() => null),
+    ]);
+    return {
+      accounts: accounts.filter((a) => !a.hidden),
+      transactions: list?.items,
+      goals: goals?.filter((g) => g.status === "active").slice(0, 2),
+      holdings: investments?.items.filter((h) => accounts.some((a) => a.id === h.account_id && !a.hidden)),
+    };
+  }, [household.id]));
+  const { accounts = [], transactions, goals, holdings } = resource.data ?? {};
+  const totals = balanceGroups(accounts);
+  const missing = accounts.some((a) => a.provider === "csv" && a.balance == null);
+  const stale = accounts.some((a) => !(a.provider === "csv" && a.balance == null)
+    && outdated(a.sync_status, a.last_synced_at));
+  const [hidden, setHidden] = useState(false);
+  const [filter, setFilter] = useState<"everyday" | "invest" | null>(null);
+  const everyday = accounts.filter((a) => !isInvestment(a));
+  const investments = accounts.filter(isInvestment);
+  const splits = [
+    { key: "everyday", label: "Spend & save", accounts: everyday },
+    { key: "invest", label: "Invest", accounts: investments },
+  ] as const;
+  const selected = splits.find((s) => s.key === filter && s.accounts.length > 0);
+  const compact = width / fontScale < 340;
+  const long = totals.some((g) => (g.amount?.length ?? 0) > 10);
+  const stack = width / fontScale < 300 || long;
 
   return (
-    <ScrollView
-      style={styles.root}
-      contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={busy} onRefresh={load} tintColor={colors.accent} />}
-    >
-      <Text style={styles.h1}>Hello</Text>
-      <Text style={styles.lede}>{household?.name ?? "Your household"}</Text>
-
-      <View style={styles.hero}>
-        <Text style={styles.heroLabel}>Total balance</Text>
-        <Text style={styles.heroAmount}>{money(net, accounts[0]?.currency ?? "CAD")}</Text>
-        <Text style={styles.heroMeta}>
-          {accounts.length} account{accounts.length === 1 ? "" : "s"} · CAD
-        </Text>
-      </View>
-
-      {goals.length > 0 && (
-        <View style={styles.goalsBlock}>
-          <View style={styles.sectionHead}>
-            <Text style={styles.h2Inline}>Goals</Text>
-            <Pressable onPress={onOpenGoals} hitSlop={8}>
-              <Text style={styles.link}>View all</Text>
+    <Page resource={resource}>
+      <View style={styles.overview}>
+        <View style={[ui.row, { columnGap: 3, justifyContent: "center" }]}>
+          <Text accessibilityRole="header" style={[ui.title, { flexShrink: 1 }]}>{household.name}</Text>
+          {!!accounts.length && (
+            <Pressable accessibilityRole="button" accessibilityLabel={hidden ? "Show amounts" : "Hide amounts"}
+              accessibilityHint="Applies to this home screen" style={ui.touch} onPress={() => setHidden((v) => !v)}>
+              <Icon name={hidden ? "masked" : "eye"} />
             </Pressable>
-          </View>
-          {goals.map((g) => {
-            const pct = Math.min(100, g.progress_pct ?? 0);
-            return (
-              <Pressable style={styles.goalCard} key={g.id} onPress={onOpenGoals}>
-                <View style={styles.goalHead}>
-                  <Text style={styles.title}>{g.name}</Text>
-                  <Text style={styles.muted}>{Math.round(pct)}%</Text>
-                </View>
-                <View style={styles.barTrack}>
-                  <View style={[styles.barFill, { width: `${pct}%` }]} />
-                </View>
-                <Text style={styles.goalMeta}>
-                  {money(g.current_amount, g.currency)} / {money(g.target_amount, g.currency)}
-                  {g.target_date ? ` · by ${g.target_date}` : ""}
-                </Text>
-              </Pressable>
-            );
-          })}
+          )}
         </View>
-      )}
-
-      {accounts.length === 0 && (
-        <Pressable style={styles.button} onPress={onOpenConnect}>
-          <Text style={styles.buttonText}>Link a bank</Text>
-        </Pressable>
-      )}
-
-      {accounts.map((a) => (
-        <View style={styles.card} key={a.id}>
-          <Text style={styles.cardLabel}>{a.type}</Text>
-          <Text style={styles.title}>
-            {a.name}
-            {a.masked_number ? ` ····${a.masked_number}` : ""}
-          </Text>
-          <Text style={styles.amount}>{money(a.balance, a.currency)}</Text>
-        </View>
-      ))}
-
-      {txns.length > 0 && (
-        <>
-          <Text style={styles.h2}>Recent activity</Text>
-          <View style={styles.list}>
-            {txns.map((t) => (
-              <View style={styles.row} key={t.id}>
-                <CategoryIcon name={t.category_name} />
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.title} numberOfLines={1}>
-                    {t.display_name}
-                  </Text>
-                  <Text style={styles.muted}>
-                    {t.date}
-                    {t.category_name ? ` · ${t.category_name}` : ""}
-                    {t.needs_review ? " · needs review" : ""}
-                  </Text>
-                </View>
-                <Text
-                  style={[
-                    styles.rowAmount,
-                    Number(t.amount) >= 0 && { color: colors.positive },
-                  ]}
-                >
-                  {money(t.amount, t.currency)}
-                </Text>
-              </View>
+        {totals.length > 0 ? (
+          <View style={{ alignItems: "center", gap: 4 }}>
+            <Text style={ui.caption}>{totals.length > 1 ? "Balances by currency" : "Total balance"}</Text>
+            {totals.map(({ amount, currency }, index) => (
+              <Text key={currency} accessibilityLabel={hidden ? "Amount hidden" : undefined}
+                style={[styles.total, { fontSize: index || amount === null ? 21 : long ? 24 : compact ? 31 : 38 }]}>
+                {hidden ? "••••••" : availableAmount(amount, currency)}
+              </Text>
             ))}
           </View>
-        </>
+        ) : (
+          <Text style={[ui.heading, { textAlign: "center" }]}>{accounts.length ? "No balances reported" : "Add your first account"}</Text>
+        )}
+        {totals.length > 0 && (
+          <View style={[styles.split, stack && { flexDirection: "column" }]}>
+            {splits.map((group) => {
+              const values = balanceGroups(group.accounts);
+              const active = selected?.key === group.key;
+              return (
+                <Pressable key={group.key} disabled={!group.accounts.length} accessibilityRole="button"
+                  accessibilityState={{ selected: active, disabled: !group.accounts.length }}
+                  accessibilityHint={active ? "Show all accounts" : "Filter account list"}
+                  onPress={() => setFilter(active ? null : group.key)}
+                  style={({ pressed }) => [styles.bucket, !stack && ui.grow, (active || pressed) && { backgroundColor: colors.card }]}>
+                  <Text style={ui.detail}>{group.label}</Text>
+                  {values.length ? values.map(({ amount, currency }) =>
+                    <Text key={currency} accessibilityLabel={hidden ? "Amount hidden" : undefined} style={[ui.amount, styles.subtotal]}>
+                      {hidden ? "••••" : availableAmount(amount, currency)}
+                    </Text>
+                  ) : <Text style={ui.caption}>{group.accounts.length ? "Unavailable" : "No accounts"}</Text>}
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
+        {(stale || resource.error) && <Text style={styles.message}>Some balances may be out of date.</Text>}
+        {!hidden && totals.some((g) => g.amount === null && g.currency !== "XXX") &&
+          <Text style={styles.message}>A total needs a balance for every linked account in that currency.</Text>}
+        {missing && <Text style={styles.message}>Statements without balances are excluded.</Text>}
+      </View>
+
+      {!!accounts.length && (
+        <View style={[ui.row, { columnGap: 10 }]}>
+          <View style={ui.grow}><Action label="Add account" onPress={onOpenConnect} /></View>
+          <View style={ui.grow}><Action label="Cash flow" secondary onPress={onOpenCashFlow}
+            hint="Opens a chart with visible income and spending amounts" /></View>
+        </View>
       )}
-      {error && <Text style={styles.error}>{error}</Text>}
-    </ScrollView>
+
+      <View style={{ gap: 10 }}>
+        <View style={ui.between}>
+          <Text accessibilityRole="header" style={ui.heading}>{selected?.label ?? "Accounts"}</Text>
+          {selected && <Link label="Show all" onPress={() => setFilter(null)} />}
+        </View>
+        {accounts.length ? (
+          (selected?.accounts ?? accounts).map((account) => (
+            <AccountTile key={account.id} account={account} hidden={hidden} />
+          ))
+        ) : (
+          <View style={{ gap: 15, marginTop: 8 }}>
+            <Text style={ui.detail}>Link a bank or brokerage, or import transactions from a CSV statement.</Text>
+            <Action label="Connect an account" onPress={onOpenConnect} />
+          </View>
+        )}
+      </View>
+
+      <View>
+        <View style={ui.between}>
+          <Text accessibilityRole="header" style={ui.heading}>Recent activity</Text>
+          <Link label="View all" onPress={onOpenActivity} />
+        </View>
+        {transactions?.length ? (
+          <View style={ui.paper}>{transactions.map((item) => <TransactionLine item={item} hidden={hidden} key={item.id} />)}</View>
+        ) : (
+          <Text style={ui.detail}>{transactions ? "No transactions yet." : "Activity couldn’t load. Pull down to try again."}</Text>
+        )}
+      </View>
+
+      <View>
+        <View style={ui.between}>
+          <Text accessibilityRole="header" style={ui.heading}>Goals</Text>
+          <Link label={goals?.length === 0 ? "Set a goal" : "View goals"} onPress={onOpenGoals} />
+        </View>
+        {goals?.length ? <View style={ui.paper}>{goals.map((goal) => (
+          <View key={goal.id} style={ui.entry}><GoalLine goal={goal} hidden={hidden} /></View>
+        ))}</View> : <Text style={ui.detail}>{goals ? "Save toward a target and track your progress." : "Goals couldn’t load."}</Text>}
+      </View>
+
+      {accounts.some((a) => a.provider === "snaptrade") && (
+        <View style={{ gap: 8 }}>
+          <Text accessibilityRole="header" style={ui.heading}>Holdings</Text>
+          {holdings?.length ? (
+            <View style={ui.paper}>
+              {holdings.map((h) => (
+                <View key={h.id} accessible style={ui.entry}>
+                  <View style={ui.between}><Text style={ui.title}>{h.symbol}</Text>
+                    {hidden ? <Masked /> : <Text style={ui.amount}>{money(h.market_value, h.currency)}</Text>}</View>
+                  <Text style={ui.caption}>{!hidden && `${h.quantity} units in `}{accounts.find((a) => a.id === h.account_id)?.name}</Text>
+                </View>
+              ))}
+            </View>
+          ) : <Text style={ui.detail}>{holdings ? "No positions reported." : "Holdings couldn’t load. Pull down to try again."}</Text>}
+        </View>
+      )}
+    </Page>
+  );
+}
+
+function availableAmount(amount: string | null, currency: string) {
+  return amount === null && currency !== "XXX" ? `${currency} unavailable` : money(amount, currency).replace(/\s/, " ");
+}
+
+function AccountTile({ account, hidden }: { account: AccountResponse; hidden: boolean }) {
+  const investment = isInvestment(account);
+  const label = account.display_name || account.nickname || account.name;
+  const meta = [account.institution_name || account.type, !hidden && account.masked_number && `•• ${account.masked_number}`]
+    .filter(Boolean).join("  ");
+  const status = account.sync_status === "error" ? "Sync failed. " : account.sync_status === "pending" ? "Sync pending. " : "";
+  return (
+    <View accessible style={styles.account}>
+      <View style={[styles.accountIcon, { backgroundColor: investment ? "#DFECE5" : "#F5EDDD" }]}>
+        <Icon name={investment ? "investment" : "card"} color={investment ? colors.positive : "#6F5530"} />
+      </View>
+      <View style={ui.grow}>
+        <View style={[ui.between, { gap: 4 }]}>
+          <Text style={[ui.title, { flexGrow: 1, flexBasis: 115 }]}>{label}</Text>
+          {hidden ? <Masked /> : <Text style={ui.amount}>{availableAmount(account.balance, account.currency)}</Text>}
+        </View>
+        <Text style={ui.caption}>{meta}</Text>
+        <Text style={[ui.caption, { marginTop: 5 }, !!status && { color: colors.warning }]}>
+          {status}{syncedAt(account.last_synced_at)}
+        </Text>
+      </View>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: 16, paddingBottom: 40 },
-  center: { flex: 1, justifyContent: "center", alignItems: "center", backgroundColor: colors.bg },
-  h1: { color: colors.text, fontSize: 26, fontWeight: "700", letterSpacing: -0.4 },
-  lede: { color: colors.muted, marginBottom: 16, marginTop: 2 },
-  h2: { color: colors.text, fontSize: 16, fontWeight: "700", marginTop: 22, marginBottom: 10 },
-  h2Inline: { color: colors.text, fontSize: 16, fontWeight: "700" },
-  hero: {
-    backgroundColor: colors.goldDeep,
-    borderRadius: 20,
-    padding: 22,
-    marginBottom: 14,
-    borderWidth: 1,
-    borderColor: colors.goldBright,
-  },
-  heroLabel: { color: "rgba(245,241,232,0.82)", fontWeight: "600", fontSize: 13 },
-  heroAmount: {
-    color: "#f5f1e8",
-    fontSize: 32,
-    fontWeight: "700",
-    marginTop: 4,
-    letterSpacing: -0.6,
-  },
-  heroMeta: { color: "rgba(232,213,163,0.9)", marginTop: 8, fontSize: 13 },
-  goalsBlock: {
-    marginBottom: 28,
-  },
-  sectionHead: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 20,
-  },
-  link: { color: colors.muted, fontWeight: "600", fontSize: 13 },
-  goalCard: {
-    backgroundColor: colors.card,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 16,
-    marginBottom: 12,
-  },
-  goalHead: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    gap: 12,
-  },
-  barTrack: {
-    height: 6,
-    borderRadius: 5,
-    backgroundColor: colors.border,
-    marginTop: 12,
-    overflow: "hidden",
-  },
-  barFill: { height: "100%", backgroundColor: colors.accent, borderRadius: 5 },
-  goalMeta: { color: colors.muted, marginTop: 8, fontSize: 13 },
-  card: {
-    backgroundColor: colors.card,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: 16,
-    marginBottom: 10,
-  },
-  cardLabel: { color: colors.muted, fontSize: 12, fontWeight: "600", marginBottom: 2 },
-  title: { color: colors.text, fontWeight: "600" },
-  muted: { color: colors.muted, marginTop: 2, fontSize: 12 },
-  amount: { color: colors.text, fontWeight: "700", marginTop: 8, fontSize: 18 },
-  list: {
-    backgroundColor: colors.card,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: "hidden",
-  },
-  row: {
-    flexDirection: "row",
-    gap: 12,
-    alignItems: "center",
-    padding: 14,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
-  },
-  rowAmount: { color: colors.text, fontWeight: "700", fontVariant: ["tabular-nums"] },
-  button: {
-    backgroundColor: colors.accent,
-    borderRadius: 999,
-    paddingVertical: 14,
-    alignItems: "center",
-    marginBottom: 12,
-  },
-  buttonText: { color: "#1a1814", fontWeight: "700" },
-  error: { color: colors.danger, marginTop: 12 },
+  overview: { alignItems: "center", gap: 5 },
+  total: { textAlign: "center", fontVariant: ["tabular-nums"], fontWeight: "600", color: colors.text, letterSpacing: -0.8 },
+  split: { flexDirection: "row", alignSelf: "stretch", gap: 6, marginTop: 8 },
+  bucket: { minHeight: 52, alignItems: "center", borderRadius: 15, gap: 4, padding: 8 },
+  subtotal: { textAlign: "center", fontWeight: "600", fontSize: 16 },
+  message: { color: colors.muted, textAlign: "center", fontSize: 13, lineHeight: 18 },
+  account: { flexDirection: "row", gap: 12, borderRadius: 19, backgroundColor: colors.card, padding: 16 },
+  accountIcon: { width: 37, height: 37, borderRadius: 19, alignItems: "center", justifyContent: "center" },
 });

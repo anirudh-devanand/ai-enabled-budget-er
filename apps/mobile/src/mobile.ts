@@ -1,0 +1,53 @@
+/** Accept either a site origin or an older /connect setting, never a login or callback URL. */
+export function webOrigin(value?: string) {
+  return (value?.trim() || "https://woneyai.vercel.app").replace(/\/+$/, "").replace(/\/connect$/, "");
+}
+
+export type ConnectTab = "plaid" | "brokerages" | "csv";
+
+/** Use provider metadata, never the customer's account nickname, to classify a balance. */
+export function isInvestment(account: { provider?: string; type: string }) {
+  return account.provider === "snaptrade" || /^(investment|brokerage|securities)$/i.test(account.type);
+}
+
+export function flowCurrencies(accounts: { currency: string; hidden?: boolean; type: string; provider?: string }[]) {
+  const codes = new Set(["CAD", "USD"]);
+  for (const account of accounts) {
+    const code = account.currency?.trim().toUpperCase();
+    if (!account.hidden && !isInvestment(account) && /^[A-Z]{3}$/.test(code) && code !== "XXX") codes.add(code);
+  }
+  return [...codes];
+}
+
+export function connectUrl(tab: ConnectTab, value?: string) {
+  const base = webOrigin(value);
+  if (!/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(base)) throw new Error("Check the web URL.");
+  return `${base}/connect?tab=${tab}`;
+}
+
+export function validGoalAmount(raw: string) {
+  // The goal entry form supports CAD and USD with up to two decimal places.
+  const amount = raw.trim().replace(",", ".");
+  return /^\d{1,12}(?:\.\d{1,2})?$/.test(amount) && Number(amount) > 0 ? amount : null;
+}
+
+export function syncedAt(value?: string | null) {
+  if (!value) return "Sync time unavailable";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Sync time unavailable";
+  return `Updated ${date.toLocaleString("en-CA", {
+    day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit",
+  })}`;
+}
+
+/** A total must disclose a missing, failed or more than day-old sync. */
+export function outdated(status?: string, value?: string | null, now = Date.now()) {
+  const time = value ? Date.parse(value) : NaN;
+  return status !== "active" || !Number.isFinite(time) || now - time >= 24 * 60 * 60 * 1000;
+}
+
+export function dayLabel(value: string) {
+  const date = new Date(`${value}T12:00:00`);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString("en-CA", { month: "short", day: "numeric", year: "numeric" });
+}

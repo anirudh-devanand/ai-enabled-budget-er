@@ -1,139 +1,73 @@
-import { useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
-import { ApiError } from "@woney/api-client";
+import { useRef, useState } from "react";
+import { Keyboard, ScrollView, Text, TextInput, View } from "react-native";
 import { api } from "../api";
+import { Action, Notice, ui } from "../components/Ledger";
 import { colors } from "../theme";
+import { failure, useAction } from "./data";
 
-export function AssistantScreen() {
-  const [conversationId, setConversationId] = useState<string | null>(null);
-  const [message, setMessage] = useState("How am I doing this month?");
-  const [replies, setReplies] = useState<{ role: string; content: string }[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+const examples = ["Where did I spend the most?", "How much did I spend on groceries?", "What are my balances?"];
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const households = await api.listHouseholds();
-        const id = households[0]?.id;
-        if (!id) return;
-        const conv = await api.createConversation(id);
-        setConversationId(conv.id);
-      } catch (err) {
-        setError(err instanceof ApiError ? err.detail : "Could not start chat");
-      }
-    })();
-  }, []);
+export function AssistantScreen({ householdId }: { householdId: string }) {
+  const conversationId = useRef<string | undefined>(undefined);
+  const [message, setMessage] = useState("");
+  const [replies, setReplies] = useState<{ question: string; answer: string }[]>([]);
+  const action = useAction();
+  const scroll = useRef<ScrollView>(null);
+  const input = useRef<TextInput>(null);
 
-  async function send() {
-    if (!conversationId || !message.trim()) return;
-    setBusy(true);
-    setError(null);
-    const userMsg = message.trim();
-    setMessage("");
-    setReplies((r) => [...r, { role: "user", content: userMsg }]);
-    try {
-      const resp = await api.sendChat(conversationId, userMsg);
-      setReplies((r) => [...r, { role: resp.role, content: resp.content }]);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.detail : "Send failed");
-    } finally {
-      setBusy(false);
-    }
+  function send() {
+    const text = message.trim();
+    if (action.busy || !text) return;
+    Keyboard.dismiss();
+    void action.run("send", async () => {
+      if (!conversationId.current) conversationId.current = (await api.createConversation(householdId)).id;
+      const answer = await api.sendChat(conversationId.current, text);
+      setReplies((all) => [...all, { question: text, answer: answer.content }]);
+      setMessage("");
+    }, (e) => failure(e, "Woney couldn’t answer this question. Your draft is still here.", true));
   }
 
   return (
-    <View style={styles.root}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.h1}>Ask Woney</Text>
-        <Text style={styles.lede}>Answers grounded in your live account data.</Text>
-        {replies.length === 0 && (
-          <Text style={styles.muted}>Try “How much did I spend on dining?”</Text>
+    <View style={ui.grow}>
+      <ScrollView ref={scroll} contentContainerStyle={ui.sheet} keyboardDismissMode="on-drag"
+        keyboardShouldPersistTaps="handled" onContentSizeChange={() => {
+          if (replies.length || action.busy) scroll.current?.scrollToEnd({ animated: false });
+        }}>
+        <Text style={ui.mast} accessibilityRole="header">Ask Woney</Text>
+        {!replies.length && !action.busy && (
+          <>
+            <Text style={ui.body}>Explore spending and balances in this household. Check the figures against your statements.</Text>
+            <Text style={ui.detail}>Keep passwords, card numbers and personal details out of chat.</Text>
+            {examples.map((prompt) => (
+              <Action key={prompt} label={prompt} secondary onPress={() => {
+                setMessage(prompt);
+                input.current?.focus();
+              }} />
+            ))}
+          </>
         )}
-        {replies.map((r, i) => (
-          <View
-            key={`${i}-${r.role}`}
-            style={[styles.bubble, r.role === "user" ? styles.user : styles.assistant]}
-          >
-            <Text style={styles.bubbleLabel}>{r.role === "user" ? "You" : "Woney"}</Text>
-            <Text style={styles.bubbleText}>{r.content}</Text>
+        {replies.map(({ question, answer }, i) => (
+          <View style={{ gap: 10 }} key={i}>
+            <View style={[ui.form, { marginLeft: 30, backgroundColor: colors.accentSoft }]}>
+              <Text style={ui.title}>You</Text>
+              <Text style={ui.body}>{question}</Text>
+            </View>
+            <View style={[ui.form, { marginRight: 16 }]}>
+              <Text style={ui.title}>Woney</Text>
+              <Text style={ui.body} selectable accessibilityLiveRegion="polite">{answer}</Text>
+            </View>
           </View>
         ))}
-        {error && <Text style={styles.error}>{error}</Text>}
+        {action.busy && <Text accessibilityLiveRegion="polite" style={ui.detail}>Getting your answer…</Text>}
+        <Notice message={action.error} />
       </ScrollView>
-      <View style={styles.composer}>
-        <TextInput
-          style={styles.input}
-          value={message}
-          onChangeText={setMessage}
-          placeholder="Ask about spending, budgets, goals…"
-          placeholderTextColor={colors.muted}
-          editable={!busy}
-        />
-        <Pressable style={styles.button} onPress={send} disabled={busy || !conversationId}>
-          {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Send</Text>}
-        </Pressable>
+      <View style={[ui.row, { paddingHorizontal: 15, paddingVertical: 12, backgroundColor: colors.card }]}>
+        <TextInput ref={input} style={[ui.field, ui.grow, { maxHeight: 120 }]} value={message}
+          onChangeText={(text) => { setMessage(text); action.setError(""); }} multiline maxLength={4000}
+          accessibilityLabel="Question for Woney" placeholder="Ask a question" placeholderTextColor={colors.muted}
+          editable={!action.busy} />
+        <Action label="Send" onPress={send} busy={action.busy} disabled={!message.trim()} />
       </View>
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: 16, paddingBottom: 24 },
-  h1: { color: colors.text, fontSize: 26, fontWeight: "700", letterSpacing: -0.4 },
-  lede: { color: colors.muted, marginBottom: 14, marginTop: 2 },
-  muted: { color: colors.muted, marginBottom: 12 },
-  bubble: {
-    borderRadius: 16,
-    padding: 14,
-    marginBottom: 10,
-    maxWidth: "92%",
-  },
-  user: { backgroundColor: colors.accentSoft, alignSelf: "flex-end" },
-  assistant: {
-    backgroundColor: colors.card,
-    borderWidth: 1,
-    borderColor: colors.border,
-    alignSelf: "flex-start",
-  },
-  bubbleLabel: {
-    color: colors.muted,
-    fontSize: 11,
-    fontWeight: "700",
-    marginBottom: 4,
-  },
-  bubbleText: { color: colors.text, lineHeight: 20 },
-  composer: {
-    borderTopWidth: 1,
-    borderTopColor: colors.border,
-    padding: 12,
-    gap: 8,
-    backgroundColor: colors.card,
-  },
-  input: {
-    backgroundColor: "#fff",
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    borderRadius: 12,
-    color: colors.text,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  button: {
-    backgroundColor: colors.accent,
-    borderRadius: 999,
-    paddingVertical: 14,
-    alignItems: "center",
-  },
-  buttonText: { color: "#1a1814", fontWeight: "700" },
-  error: { color: colors.danger, marginTop: 8 },
-});

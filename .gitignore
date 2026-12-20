@@ -34,3 +34,7 @@ next-env.d.ts
 
 .vercel
 .env*
+
+# Browser test reports
+test-results/
+playwright-report/

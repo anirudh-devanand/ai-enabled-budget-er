@@ -39,6 +39,7 @@ export default function GoalsPage() {
   const [priority, setPriority] = useState<"low" | "medium" | "high">("medium");
   const [notes, setNotes] = useState("");
   const [contributeAmt, setContributeAmt] = useState<Record<string, string>>({});
+  const [currency, setCurrency] = useState("CAD");
   const [ready, setReady] = useState(false);
 
   async function refresh(hid: string) {
@@ -58,6 +59,7 @@ export default function GoalsPage() {
         if (hid) await refresh(hid);
       } catch (err) {
         if (isUnauthorized(err)) router.replace("/login");
+        else setError(userFacingError(err));
       } finally {
         setReady(true);
       }
@@ -70,7 +72,7 @@ export default function GoalsPage() {
     setError(null);
     try {
       await api.createGoal(householdId, name, target, targetDate || undefined, {
-        type,
+        type, currency,
         current_amount: current || "0",
         start_date: startDate || null,
         notes: notes || null,
@@ -119,6 +121,8 @@ export default function GoalsPage() {
     try {
       await api.updateGoal(goalId, { status });
       await refresh(householdId);
+    } catch (err) {
+      setError(userFacingError(err));
     } finally {
       setBusy(false);
     }
@@ -135,6 +139,8 @@ export default function GoalsPage() {
         return next;
       });
       await refresh(householdId);
+    } catch (err) {
+      setError(userFacingError(err));
     } finally {
       setBusy(false);
     }
@@ -159,12 +165,12 @@ export default function GoalsPage() {
         <GoalsSkeleton />
       ) : (
       <FadeIn>
-      <div className="tile goal-form">
+      <form className="tile goal-form" onSubmit={e => { e.preventDefault(); if(!busy) void create(); }}>
         <h2>New goal</h2>
         <div className="goal-form-grid">
           <div className="field">
             <label htmlFor="gname">Name</label>
-            <input id="gname" value={name} onChange={(e) => setName(e.target.value)} />
+            <input id="gname" required value={name} onChange={(e) => setName(e.target.value)} />
           </div>
           <div className="field">
             <label htmlFor="gtype">Type</label>
@@ -181,9 +187,15 @@ export default function GoalsPage() {
             </select>
           </div>
           <div className="field">
+            <label htmlFor="gcurrency">Currency</label>
+            <select id="gcurrency" value={currency} onChange={e => setCurrency(e.target.value)}>
+              <option>CAD</option><option>USD</option>
+            </select>
+          </div>
+          <div className="field">
             <label htmlFor="gtarget">Target amount</label>
             <input
-              id="gtarget"
+              id="gtarget" required type="number" min="0.01" step="0.01"
               inputMode="decimal"
               value={target}
               onChange={(e) => setTarget(e.target.value)}
@@ -239,10 +251,10 @@ export default function GoalsPage() {
             />
           </div>
         </div>
-        <button type="button" className="btn btn-primary" onClick={create} disabled={busy}>
+        <button type="submit" className="btn btn-primary" disabled={busy}>
           Create goal
         </button>
-      </div>
+      </form>
 
       <div className="goals-grid">
         {goals.length === 0 && (
@@ -384,7 +396,7 @@ export default function GoalsPage() {
                   <h3>Plan</h3>
                   <p>{plan.summary}</p>
                   <p className="muted">
-                    Need {formatMoney(plan.monthly_surplus_needed)}/month
+                    Need {formatMoney(plan.monthly_surplus_needed, g.currency)}/month
                     {plan.projected_completion
                       ? ` · finish by ${plan.projected_completion}`
                       : ""}
@@ -392,7 +404,7 @@ export default function GoalsPage() {
                   <ul>
                     {plan.items.map((i) => (
                       <li key={i.id}>
-                        <strong>{i.action}</strong>: {formatMoney(i.amount)} — {i.rationale}
+                        <strong>{i.action}</strong>: {formatMoney(i.amount, g.currency)} — {i.rationale}
                       </li>
                     ))}
                   </ul>

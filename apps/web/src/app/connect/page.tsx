@@ -8,8 +8,9 @@ import { AnimatedToast } from "@/components/AnimatedToast";
 import { Segmented } from "@/components/Segmented";
 import { ConnectCardSkeleton } from "@/components/Skeleton";
 import { AppShell } from "@/components/ui";
-import { api } from "@/lib/api";
-import { userFacingError } from "@/lib/errors";
+import { rememberConnection } from "@/lib/afterSignIn";
+import { api, hasSession } from "@/lib/api";
+import { isUnauthorized, userFacingError } from "@/lib/errors";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -28,27 +29,30 @@ declare global {
   }
 }
 
+let plaidScript: Promise<void> | undefined;
 function loadPlaidScript(): Promise<void> {
-  if (typeof window === "undefined") return Promise.resolve();
   if (window.Plaid) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector('script[data-plaid="link"]');
-    if (existing) {
-      existing.addEventListener("load", () => resolve());
-      existing.addEventListener("error", () =>
-        reject(new Error("Plaid Link script failed to load (CSP or network)")),
-      );
-      return;
-    }
+  if (plaidScript) return plaidScript;
+  plaidScript = new Promise((resolve, reject) => {
     const script = document.createElement("script");
+    const fail = () => {
+      clearTimeout(timer);
+      script.remove();
+      plaidScript = undefined;
+      reject(new Error("Plaid Link script failed to load"));
+    };
+    const timer = setTimeout(fail, 15000);
     script.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js";
     script.async = true;
-    script.dataset.plaid = "link";
-    script.onload = () => resolve();
-    script.onerror = () =>
-      reject(new Error("Plaid Link script failed to load (CSP or network)"));
+    script.onload = () => {
+      clearTimeout(timer);
+      if (window.Plaid) resolve();
+      else fail();
+    };
+    script.onerror = fail;
     document.body.appendChild(script);
   });
+  return plaidScript;
 }
 
 function formatPlaidStartError(err: unknown): string {
@@ -62,14 +66,19 @@ function ConnectInner() {
   const router = useRouter();
   const params = useSearchParams();
   const reduceMotion = useReducedMotion();
-  const householdId = params.get("household");
+  const requested = params.get("household");
+  const [householdId, setHouseholdId] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [currency, setCurrency] = useState("CAD");
   const reconnectId = params.get("reconnect");
   const snaptradeReturn = params.get("snaptrade");
   const snaptradeConnectionId =
     params.get("connection_id") || params.get("authorization_id");
   const snapStatus = params.get("status");
   const [tab, setTab] = useState<Tab>(
-    snaptradeReturn || snaptradeConnectionId ? "brokerages" : "plaid",
+    snaptradeReturn || snaptradeConnectionId ? "brokerages" :
+      !reconnectId && ["csv", "brokerages", "demo"].includes(params.get("tab") ?? "")
+        ? params.get("tab") as Tab : "plaid",
   );
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string | null>(null);
@@ -85,8 +94,32 @@ function ConnectInner() {
   const [file, setFile] = useState<File | null>(null);
 
   useEffect(() => {
+    if (householdId) return;
+    let current = true;
+    function signIn() {
+      rememberConnection(tab);
+      router.replace("/login");
+    }
+    if (!hasSession()) { signIn(); return; }
+    api.listHouseholds().then((list) => {
+      if (!current) return;
+      const choice = requested ? list.find((h) => h.id === requested) : list[0];
+      if (choice) setHouseholdId(choice.id);
+      else setError("This household is unavailable. Open your dashboard to choose another account.");
+    }).catch((err) => {
+      if (!current) return;
+      if (isUnauthorized(err)) signIn();
+      else setError(userFacingError(err, "Could not load your household."));
+    });
+    return () => { current = false; };
+  }, [householdId, requested, attempt, router, tab]);
+
+  useEffect(() => {
     if (!householdId) return;
     let cancelled = false;
+    setLinkToken(null);
+    setStatus("idle");
+    setError(null);
     (async () => {
       try {
         const me = await api.me();
@@ -98,10 +131,16 @@ function ConnectInner() {
           return;
         }
         // Brokerage return from SnapTrade portal — complete connection.
+        if (snaptradeReturn && !snaptradeConnectionId && !snaptradeDone.current) {
+          snaptradeDone.current = true;
+          setStatus("error");
+          setError(snapStatus === "ABANDONED" ? "Connection cancelled." : "The brokerage did not confirm a connection. Check your accounts before trying again.");
+          return;
+        }
         if (
           !snaptradeDone.current &&
           snaptradeConnectionId &&
-          (snaptradeReturn === "return" || snapStatus === "SUCCESS" || !snapStatus)
+          tab === "brokerages"
         ) {
           if (snapStatus === "ERROR" || snapStatus === "ABANDONED") {
             setTab("brokerages");
@@ -120,7 +159,9 @@ function ConnectInner() {
           if (!cancelled) router.replace("/dashboard");
           return;
         }
+        if (tab !== "plaid") return;
         await loadPlaidScript();
+        if (cancelled) return;
         const { link_token, update_mode } = await api.createPlaidLinkToken(
           householdId,
           reconnectId || undefined,
@@ -132,6 +173,11 @@ function ConnectInner() {
         }
       } catch (err) {
         if (!cancelled) {
+          if (isUnauthorized(err)) {
+            rememberConnection(tab);
+            router.replace("/login");
+            return;
+          }
           setStatus("error");
           setError(
             snaptradeConnectionId
@@ -146,6 +192,7 @@ function ConnectInner() {
     };
   }, [
     householdId,
+    tab, attempt,
     reconnectId,
     router,
     snapStatus,
@@ -156,6 +203,7 @@ function ConnectInner() {
   const openBrokerage = useCallback(
     async (broker?: string) => {
       if (!householdId || submitted.current) return;
+      submitted.current = true;
       setError(null);
       setStatus("syncing");
       try {
@@ -166,6 +214,7 @@ function ConnectInner() {
         });
         window.location.assign(portal_url);
       } catch (err) {
+        submitted.current = false;
         setStatus("error");
         setError(
           userFacingError(err, "Could not open brokerage connection. Please try again."),
@@ -219,6 +268,7 @@ function ConnectInner() {
         householdId,
         accountName,
         accountType,
+        currency,
         institutionName,
         file,
         fileName: file.name,
@@ -247,19 +297,13 @@ function ConnectInner() {
   }
 
   if (!householdId) {
-    return (
-      <main className="auth">
-        <section className="auth-panel" style={{ gridColumn: "1 / -1" }}>
-          <div className="auth-card">
-            <h1>Link a bank</h1>
-            <p className="sub">Open this from your dashboard so we know which household to connect.</p>
-            <button type="button" className="btn btn-primary btn-block" onClick={() => router.push("/dashboard")}>
-              Back to home
-            </button>
-          </div>
-        </section>
-      </main>
-    );
+    return <main className="auth">
+      {error ? <div className="card">
+        <p role="alert">{error}</p>
+        <button className="btn btn-primary" onClick={() => {setError(null); setAttempt(n => n+1);}}>Try again</button>
+        <Link href="/dashboard" className="btn btn-ghost">Home</Link>
+      </div> : <p role="status">Opening your household…</p>}
+    </main>;
   }
 
   return (
@@ -281,18 +325,18 @@ function ConnectInner() {
       </div>
 
       <div className="connect-flow">
-        <Segmented
+        {!reconnectId && <Segmented<Tab>
           aria-label="Connection method"
           layoutId="connect-method-pill"
           value={tab}
-          onChange={setTab}
+          onChange={(next) => { if (status !== "syncing" && !reconnectId) setTab(next); }}
           options={[
             { value: "plaid", label: "Plaid Link" },
             { value: "brokerages", label: "Brokerages" },
             { value: "csv", label: "CSV import" },
             { value: "demo", label: "Demo data" },
           ]}
-        />
+        />}
 
         <AnimatedToast
           message={
@@ -314,7 +358,9 @@ function ConnectInner() {
               exit={reduceMotion ? undefined : { opacity: 0 }}
               transition={{ duration: reduceMotion ? 0 : 0.2, ease: EASE }}
             >
-              {error}
+              {error}{" "}
+              {(!linkToken && tab === "plaid" || mfaEnabled === null) &&
+                <button className="btn btn-ghost" onClick={() => setAttempt(n => n+1)}>Try again</button>}
             </motion.p>
           ) : null}
         </AnimatePresence>
@@ -365,7 +411,7 @@ function ConnectInner() {
                     ? updateMode
                       ? "Reconnect with Plaid"
                       : "Open Plaid Link"
-                    : "Preparing Link…"}
+                    : status === "error" ? "Link unavailable" : "Preparing Link…"}
                 </button>
               )}
               {updateMode && (
@@ -479,8 +525,7 @@ function ConnectInner() {
               <h2>Import a statement</h2>
               <p className="sub">
                 Download a CSV from Neo (or any bank), then upload it here. Dates and amounts are
-                detected automatically from common Canadian export formats. Two-factor authentication
-                is required.
+                detected from common Canadian exports. Statements add transactions only. They do not affect your balance.
               </p>
               {mfaEnabled === false ? (
                 <div>
@@ -515,6 +560,12 @@ function ConnectInner() {
                       <option value="chequing">Chequing</option>
                       <option value="savings">Savings</option>
                       <option value="credit">Credit</option>
+                    </select>
+                  </label>
+                  <label>
+                    Statement currency
+                    <select value={currency} onChange={e => setCurrency(e.target.value)}>
+                      <option>CAD</option><option>USD</option>
                     </select>
                   </label>
                   <label>
@@ -561,8 +612,7 @@ function ConnectInner() {
             >
               <h2>Demo Scotiabank history</h2>
               <p className="sub">
-                Seeds synthetic CAD accounts and ~180 days of transactions for QA. Two-factor
-                authentication is required.
+                Add six months of sample transactions to this household. Demo balances appear alongside your other accounts. Multi-factor authentication is required.
               </p>
               {mfaEnabled === false ? (
                 <div>

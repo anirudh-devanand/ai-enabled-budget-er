@@ -108,7 +108,14 @@ def configured_providers(settings: Settings, redirect_uri: str) -> list[OAuthPro
         OAuthProviderInfo(id="google", name="Google", enabled=google_enabled, auth_url=google_url)
     )
 
-    apple_enabled = settings.apple_oauth_configured
+    # Apple only accepts a public HTTPS return URL and requires form_post
+    # whenever user information (in this case email) is requested.
+    redirect = urlparse(redirect_uri)
+    apple_enabled = (
+        settings.apple_oauth_configured
+        and redirect.scheme == "https"
+        and redirect.hostname not in {None, "localhost", "127.0.0.1", "::1"}
+    )
     apple_url = None
     if apple_enabled:
         params = urlencode(
@@ -116,8 +123,8 @@ def configured_providers(settings: Settings, redirect_uri: str) -> list[OAuthPro
                 "client_id": settings.apple_oauth_client_id,
                 "redirect_uri": redirect_uri,
                 "response_type": "code",
-                "response_mode": "query",
-                "scope": "name email",
+                "response_mode": "form_post",
+                "scope": "email",
                 "state": _state("apple", redirect_uri),
             }
         )
@@ -146,25 +153,6 @@ def configured_providers(settings: Settings, redirect_uri: str) -> list[OAuthPro
     return providers
 
 
-def _oauth_http_error_message(provider: str, resp: httpx.Response) -> str:
-    """Prefer provider error_description over opaque HTTP status text."""
-    detail = ""
-    try:
-        payload = resp.json()
-        if isinstance(payload, dict):
-            detail = str(
-                payload.get("error_description")
-                or payload.get("error")
-                or payload.get("message")
-                or ""
-            ).strip()
-    except Exception:
-        detail = (resp.text or "").strip()[:240]
-    if detail:
-        return f"{provider} OAuth failed ({resp.status_code}): {detail}"
-    return f"{provider} OAuth failed ({resp.status_code})"
-
-
 async def exchange_google_code(settings: Settings, code: str, redirect_uri: str) -> dict[str, Any]:
     if not settings.google_oauth_configured:
         raise RuntimeError("Google OAuth is not configured")
@@ -179,16 +167,17 @@ async def exchange_google_code(settings: Settings, code: str, redirect_uri: str)
                 "grant_type": "authorization_code",
             },
         )
-        if token_resp.status_code >= 400:
-            raise RuntimeError(_oauth_http_error_message("Google", token_resp))
+        token_resp.raise_for_status()
         tokens = token_resp.json()
         user_resp = await client.get(
             "https://openidconnect.googleapis.com/v1/userinfo",
             headers={"Authorization": f"Bearer {tokens['access_token']}"},
         )
-        if user_resp.status_code >= 400:
-            raise RuntimeError(_oauth_http_error_message("Google userinfo", user_resp))
-        return user_resp.json()
+        user_resp.raise_for_status()
+        profile = user_resp.json()
+        if profile.get("email_verified") is not True:
+            raise RuntimeError("Google email confirmation required")
+        return profile
 
 
 def _apple_client_secret(settings: Settings) -> str:
@@ -228,28 +217,26 @@ async def exchange_apple_code(settings: Settings, code: str, redirect_uri: str) 
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
-        if token_resp.status_code >= 400:
-            raise RuntimeError(_oauth_http_error_message("Apple", token_resp))
-        tokens = token_resp.json()
-
-    id_token = tokens.get("id_token")
-    if not id_token:
-        raise RuntimeError("Apple did not return an id_token")
-    # Signature verification against Apple JWKS can be added later; we already
-    # redeemed the one-time code with Apple's token endpoint.
-    claims = jwt.decode(id_token, options={"verify_signature": False})
+        token_resp.raise_for_status()
+        id_token = token_resp.json()["id_token"]
+        kid = jwt.get_unverified_header(id_token).get("kid")
+        if not kid:
+            raise RuntimeError("Apple signing key is missing")
+        keys = await client.get("https://appleid.apple.com/auth/keys")
+        keys.raise_for_status()
+        key = jwt.PyJWKSet.from_dict(keys.json())[kid]
+        claims = jwt.decode(
+            id_token, key.key, algorithms=["RS256"],
+            audience=settings.apple_oauth_client_id,
+            issuer="https://appleid.apple.com",
+            options={"require": ["exp", "iat", "sub", "iss", "aud"]},
+        )
     email = (claims.get("email") or "").lower()
-    subject = claims.get("sub")
-    if not subject:
-        raise RuntimeError("Apple profile incomplete (missing sub)")
-    if not email:
-        # Hide-my-email / first-login edge: use a stable synthetic mailbox.
-        email = f"{subject}@privaterelay.appleid.com"
-    return {
-        "sub": subject,
-        "email": email,
-        "name": claims.get("name") or email.split("@")[0],
-    }
+    if email and claims.get("email_verified") not in (True, "true"):
+        raise RuntimeError("Apple email confirmation required")
+    # A returning user can be resolved by Apple subject alone. Do not
+    # fabricate a relay address, which could never receive a login code.
+    return {"sub": claims["sub"], "email": email, "name": email.split("@")[0]}
 
 
 async def exchange_microsoft_code(settings: Settings, code: str, redirect_uri: str) -> dict[str, Any]:
@@ -266,42 +253,19 @@ async def exchange_microsoft_code(settings: Settings, code: str, redirect_uri: s
                 "grant_type": "authorization_code",
             },
         )
-        if token_resp.status_code >= 400:
-            raise RuntimeError(_oauth_http_error_message("Microsoft", token_resp))
-        tokens = token_resp.json()
-        access = tokens.get("access_token")
-        if not access:
-            raise RuntimeError("Microsoft did not return an access_token")
-
-        # Prefer Graph profile; fall back to id_token claims.
-        email = ""
-        subject = ""
-        name = ""
-        try:
-            user_resp = await client.get(
-                "https://graph.microsoft.com/v1.0/me",
-                headers={"Authorization": f"Bearer {access}"},
-            )
-            if user_resp.status_code < 400:
-                profile = user_resp.json()
-                email = (
-                    profile.get("mail")
-                    or profile.get("userPrincipalName")
-                    or ""
-                ).lower()
-                subject = str(profile.get("id") or "")
-                name = profile.get("displayName") or ""
-        except httpx.HTTPError:
-            pass
-
-        if not subject or not email:
-            id_token = tokens.get("id_token")
-            if id_token:
-                claims = jwt.decode(id_token, options={"verify_signature": False})
-                subject = subject or str(claims.get("oid") or claims.get("sub") or "")
-                email = email or (claims.get("email") or claims.get("preferred_username") or "").lower()
-                name = name or claims.get("name") or ""
-
-        if not subject or not email:
-            raise RuntimeError("Microsoft profile incomplete")
-        return {"sub": subject, "email": email, "name": name or email.split("@")[0]}
+        token_resp.raise_for_status()
+        access = token_resp.json()["access_token"]
+        # Graph is authoritative for the signed-in user's profile. If it
+        # cannot answer, let the user retry instead of inferring an identity.
+        user_resp = await client.get(
+            "https://graph.microsoft.com/v1.0/me",
+            headers={"Authorization": f"Bearer {access}"},
+        )
+        user_resp.raise_for_status()
+        profile = user_resp.json()
+        email = (profile.get("mail") or profile.get("userPrincipalName") or "").lower()
+        return {
+            "sub": profile.get("id"),
+            "email": email,
+            "name": profile.get("displayName") or email.split("@")[0],
+        }

@@ -43,14 +43,23 @@ async def sync_all_connections(
     db: AsyncSession, provider: BankProvider
 ) -> dict[str, int]:
     """Pull-based nightly sync for every active bank connection."""
-    result = await db.execute(
-        select(BankConnection).where(BankConnection.status.in_(["active", "error"]))
+    # Rollback expires every loaded ORM object. Iterate scalar IDs and reload
+    # each connection so a failure can't poison subsequent syncs.
+    ids = await db.scalars(
+        select(BankConnection.id)
+        .where(
+            BankConnection.status.in_(["active", "error"]),
+            BankConnection.provider != "csv",
+        )
+        .order_by(BankConnection.created_at)
     )
     ok = fail = 0
-    for connection in result.scalars():
+    for connection_id in ids.all():
+        connection = await db.get(BankConnection, connection_id)
+        if connection is None:
+            continue
         try:
             await sync_connection(db, connection, provider)
-            ok += 1
             members = (
                 await db.execute(
                     select(HouseholdMember).where(
@@ -68,10 +77,11 @@ async def sync_all_connections(
                     )
                 )
             await db.commit()
+            ok += 1
         except Exception:
             fail += 1
             await db.rollback()
-            connection = await db.get(BankConnection, connection.id)
+            connection = await db.get(BankConnection, connection_id)
             if connection:
                 connection.status = "error"
                 await db.commit()

@@ -3,10 +3,11 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "motion/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatedToast } from "@/components/AnimatedToast";
 import { BankReauthPrompt } from "@/components/BankReauthPrompt";
 import { CategoryIcon } from "@/components/CategoryChip";
+import { Wordmark } from "./Wordmark";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { api } from "@/lib/api";
 import {
@@ -20,6 +21,16 @@ import { passwordScore } from "@/lib/ui";
 export { CategoryIcon };
 
 const PAGE_EASE = [0.22, 1, 0.36, 1] as const;
+
+const paths = [
+  "M3 10 12 3l9 7v11H3zM9 21v-7h6v7",
+  "M4 6h16M4 12h16M4 18h10",
+  "M4 20v-6m7 6V9m7 11V4",
+  "M3 6h17v14H3zM3 6l14-3v3m3 5h-6v4h6",
+  "M20 12a8 8 0 1 1-8-8m0 5a3 3 0 1 0 3 3m-3 0 9-9m-1 0h-4v4h4V3",
+  "M4 4h16v13H9l-5 4zM8 9h8m-8 4h4",
+  "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0",
+];
 
 const LINKS = [
   { href: "/dashboard", label: "Home" },
@@ -44,6 +55,14 @@ export function AppShell({
   const pathname = usePathname();
   const router = useRouter();
   const reduceMotion = useReducedMotion();
+  const activeLink = useRef<HTMLAnchorElement>(null);
+  useEffect(() => {
+    const item = activeLink.current;
+    const menu = item?.parentElement;
+    if (item && menu && menu.scrollWidth > menu.clientWidth) {
+      menu.scrollLeft = Math.max(0, item.offsetLeft - 44);
+    }
+  }, [pathname]);
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [mfaEnabled, setMfaEnabled] = useState<boolean | null>(null);
@@ -87,7 +106,7 @@ export function AppShell({
   async function handleRefresh() {
     setToast(null);
     if (mfaEnabled === false) {
-      setToast("Turn on email MFA in Account before syncing banks");
+      setToast("Turn on MFA in Account before syncing banks");
       setTimeout(() => setToast(null), 3200);
       return;
     }
@@ -106,7 +125,7 @@ export function AppShell({
     } catch (err) {
       const detail = err instanceof Error ? err.message : "";
       if (/mfa_required/i.test(detail)) {
-        setToast("Turn on email MFA in Account before syncing banks");
+        setToast("Turn on MFA in Account before syncing banks");
       } else {
         setToast("Could not sync banks. Please try again.");
       }
@@ -118,26 +137,20 @@ export function AppShell({
   return (
     <div className="app-frame">
       <aside className="app-nav">
-        <Link href="/dashboard" className="brand">
-          Woney
-        </Link>
-        <nav>
-          {LINKS.map((l) => {
+        <Wordmark href="/dashboard"/>
+        <nav aria-label="Account navigation">
+          {LINKS.map((l, i) => {
             const active =
               pathname === l.href || Boolean(pathname?.startsWith(l.href + "/"));
             return (
               <Link
                 key={l.href}
                 href={l.href}
-                className={`nav-link${active ? " active" : ""}${active && !reduceMotion ? " has-motion-indicator" : ""}`}
+                className={`nav-link${active ? " active" : ""}`}
+                aria-current={active ? "page" : undefined}
+                ref={active ? activeLink : undefined}
               >
-                {active && !reduceMotion ? (
-                  <motion.span
-                    layoutId="app-nav-active"
-                    className="nav-active-indicator"
-                    transition={{ type: "spring", stiffness: 400, damping: 34 }}
-                  />
-                ) : null}
+                <svg viewBox="0 0 24 24" width="21" height="21" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden><path d={paths[i]}/></svg>
                 <span className="nav-link-label">{l.label}</span>
               </Link>
             );
@@ -150,22 +163,22 @@ export function AppShell({
           </button>
         </div>
       </aside>
-      <div className="app-main">
+      <main className="app-main">
         <div className="app-chrome-bar">
           <button
             type="button"
-            className={`btn btn-ghost btn-icon${syncing ? " is-spinning" : ""}`}
+            className={`btn btn-ghost refresh-accounts btn-icon${syncing ? " is-spinning" : ""}`}
             onClick={handleRefresh}
             disabled={syncing}
             aria-label={syncing ? "Syncing banks" : "Refresh bank data"}
             title={syncing ? "Syncing…" : "Refresh banks"}
           >
-            <RefreshIcon />
+            <RefreshIcon /><span>{syncing ? "Refreshing…" : "Refresh"}</span>
           </button>
         </div>
         {mfaEnabled === false && (
           <div className="security-banner" role="status">
-            Turn on email MFA before linking banks.{" "}
+            Turn on multi-factor authentication to link a bank.{" "}
             <Link href="/account#security">Account → Security</Link>
           </div>
         )}
@@ -173,13 +186,13 @@ export function AppShell({
         <motion.div
           key={pathname}
           className="app-page"
-          initial={reduceMotion ? false : { opacity: 0 }}
+          initial={false}
           animate={{ opacity: 1 }}
           transition={{ duration: reduceMotion ? 0 : 0.2, ease: PAGE_EASE }}
         >
           {children}
         </motion.div>
-      </div>
+      </main>
       <BankReauthPrompt targets={reauthRequired} />
     </div>
   );

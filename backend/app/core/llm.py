@@ -1,14 +1,14 @@
 """Optional LLM gateway for enrichment and the assistant.
 
 When WONEY_LLM_API_KEY is unset the gateway is a no-op so the rest of the
-pipeline still works offline. Providers: anthropic (default) or openai.
+pipeline still works offline. The optional network provider is Anthropic.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import httpx
@@ -24,6 +24,7 @@ class LlmMessage:
     content: str
     tool_call_id: str | None = None
     name: str | None = None
+    tool_calls: list[LlmToolCall] = field(default_factory=list)
 
 
 @dataclass
@@ -72,25 +73,24 @@ class AnthropicLlmClient:
         temperature: float = 0.2,
     ) -> LlmResponse:
         system = "\n".join(m.content for m in messages if m.role == "system")
-        body_messages = []
+        body_messages: list[dict[str, Any]] = []
         for m in messages:
             if m.role == "system":
                 continue
             if m.role == "tool":
-                body_messages.append(
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": m.tool_call_id,
-                                "content": m.content,
-                            }
-                        ],
-                    }
-                )
-            elif m.role == "assistant" and m.name:  # unused placeholder
-                body_messages.append({"role": "assistant", "content": m.content})
+                # Anthropic expects *all* parallel results in one user turn,
+                # immediately following the assistant's tool_use blocks.
+                if not body_messages or body_messages[-1]["role"] != "user":
+                    body_messages.append({"role": "user", "content": []})
+                body_messages[-1]["content"].append({
+                    "type": "tool_result", "tool_use_id": m.tool_call_id, "content": m.content,
+                })
+            elif m.role == "assistant" and m.tool_calls:
+                blocks = [{"type": "text", "text": m.content}] if m.content else []
+                blocks.extend({
+                    "type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments,
+                } for call in m.tool_calls)
+                body_messages.append({"role": "assistant", "content": blocks})
             else:
                 body_messages.append({"role": m.role, "content": m.content})
 
@@ -112,7 +112,7 @@ class AnthropicLlmClient:
                 for t in tools
             ]
 
-        async with httpx.AsyncClient(timeout=60) as client:
+        async with httpx.AsyncClient(timeout=15) as client:
             resp = await client.post(
                 "https://api.anthropic.com/v1/messages",
                 headers={
@@ -147,8 +147,6 @@ def get_llm_client() -> LlmClient:
         return NullLlmClient()
     if settings.llm_provider == "anthropic":
         return AnthropicLlmClient(settings.llm_api_key or "", settings.llm_model)
-    # OpenAI-compatible fallback via Anthropic-shaped client is intentionally
-    # not implemented yet; null keeps the app functional without keys.
     logger.warning("Unknown LLM provider %s; using null client", settings.llm_provider)
     return NullLlmClient()
 
@@ -201,9 +199,14 @@ async def propose_merchant_category(
         data = json.loads(text)
     except json.JSONDecodeError:
         return None
+    if not isinstance(data, dict):
+        return None
     slug = data.get("category_slug")
     name = data.get("merchant_name")
-    conf = float(data.get("confidence") or 0)
-    if not name or slug not in category_slugs or conf < 0.6:
+    try:
+        conf = float(data.get("confidence") or 0)
+    except (TypeError, ValueError, OverflowError):
         return None
-    return MerchantProposal(merchant_name=str(name), category_slug=slug, confidence=min(conf, 1.0))
+    if not isinstance(name, str) or not name.strip() or slug not in category_slugs or not 0.6 <= conf <= 1:
+        return None
+    return MerchantProposal(merchant_name=name.strip()[:120], category_slug=slug, confidence=conf)

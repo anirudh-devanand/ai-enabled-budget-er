@@ -89,7 +89,10 @@ class AccountResponse(BaseModel):
     name: str
     type: str
     currency: str
-    balance: Decimal
+    balance: Decimal | None
+    provider: str
+    sync_status: str
+    last_synced_at: datetime | None
     masked_number: str | None
     nickname: str | None = None
     notes: str | None = None
@@ -138,7 +141,7 @@ class HoldingResponse(BaseModel):
     name: str | None = None
     quantity: Decimal
     price: Decimal | None = None
-    market_value: Decimal
+    market_value: Decimal | None
     currency: str
     as_of: datetime | None = None
 

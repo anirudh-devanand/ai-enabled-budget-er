@@ -8,6 +8,7 @@ import { AuthBrand } from "@/components/AuthBrand";
 import { AuthAlert, FadeIn } from "@/components/MotionEnter";
 import { SsoButtons } from "@/components/SsoButtons";
 import { PasswordStrength } from "@/components/ui";
+import { afterSignIn } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
 import { kickoffBankSync } from "@/lib/bankSync";
 import { authErrorMessage, getApiStatus } from "@/lib/errors";
@@ -48,6 +49,7 @@ export default function RegisterPage() {
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (busy) return;
     setError(null);
     if (strength.score < 3) {
       setError("Choose a stronger password before continuing.");
@@ -63,7 +65,7 @@ export default function RegisterPage() {
         return;
       }
       kickoffBankSync();
-      router.replace("/dashboard");
+      router.replace(afterSignIn());
     } catch (err) {
       const message = authErrorMessage(err);
       if (getApiStatus(err) === 409) {
@@ -81,7 +83,7 @@ export default function RegisterPage() {
       <div className="auth-shell">
         <AuthBrand
           headline="Start with clarity."
-          lede="Your personal household is ready the moment you join — no setup maze."
+          lede="Bring your accounts together, then see how your spending fits your goals."
           footer="Trusted sync. Honest numbers."
         />
         <section className="auth-panel">

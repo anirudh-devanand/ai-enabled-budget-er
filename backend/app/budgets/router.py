@@ -28,8 +28,8 @@ async def create_budget(body: BudgetCreateRequest, user: CurrentUser, db: DbDep)
     if not await user_in_household(db, user.id, body.household_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Household not found")
     if body.propose_from_history:
-        return await service.propose_budget_from_history(db, body.household_id, body.name)
-    return await service.create_budget(db, body.household_id, body.name, body.mode)
+        return await service.propose_budget_from_history(db, body.household_id, body.name, body.currency.upper())
+    return await service.create_budget(db, body.household_id, body.name, body.mode, body.currency.upper())
 
 
 @router.get("/", response_model=list[BudgetResponse])

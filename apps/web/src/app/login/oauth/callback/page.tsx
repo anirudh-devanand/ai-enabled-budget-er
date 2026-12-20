@@ -1,130 +1,75 @@
 "use client";
 
-import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import { isMfaChallenge } from "@woney/api-client";
 import { AuthBrand } from "@/components/AuthBrand";
 import { FadeIn } from "@/components/MotionEnter";
-import { clearOAuthIntent, readOAuthIntent, readOAuthProvider } from "@/components/SsoButtons";
+import { consumeSignIn } from "@/components/SsoButtons";
 import { WoneyLoader } from "@/components/WoneyLoader";
 import { api } from "@/lib/api";
+import { afterSignIn } from "@/lib/afterSignIn";
 import { kickoffBankSync } from "@/lib/bankSync";
-import { authErrorMessage } from "@/lib/errors";
-import { mfaChallengeHref, storeMfaChallenge } from "@/lib/mfaChallenge";
+import { authErrorMessage, getApiStatus } from "@/lib/errors";
+import { mfaChallengeHref } from "@/lib/mfaChallenge";
 
-const OAUTH_CODE_KEY = "woney.oauth_code_used";
-const OAUTH_REDIRECT_KEY = "woney.oauth_redirect_uri";
+async function callbackParams() {
+  const params = new URLSearchParams(window.location.search);
+  // Discard provider query parameters from browser history right away.
+  window.history.replaceState(window.history.state, "", window.location.pathname);
+  if (params.get("apple") !== "1") return params;
 
-function oauthProviderErrorMessage(error: string): string {
-  switch (error) {
-    case "access_denied":
-      return "Google sign-in was cancelled.";
-    case "invalid_request":
-      return "Google rejected the sign-in request. Try again.";
-    default:
-      return "Google sign-in failed. Please try again.";
-  }
+  const response = await fetch("/login/oauth/callback", {
+    method: "POST",
+    headers: { "X-Woney-Apple": "consume" },
+    cache: "no-store",
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error("Sign-in expired.");
+  return new URLSearchParams(await response.text());
 }
 
-function readStoredRedirectUri(): string | null {
-  try {
-    return sessionStorage.getItem(OAUTH_REDIRECT_KEY);
-  } catch {
-    return null;
-  }
-}
-
-function codeAlreadyUsed(code: string): boolean {
-  try {
-    return sessionStorage.getItem(OAUTH_CODE_KEY) === code;
-  } catch {
-    return false;
-  }
-}
-
-function markCodeUsed(code: string) {
-  try {
-    sessionStorage.setItem(OAUTH_CODE_KEY, code);
-  } catch {
-    /* ignore */
-  }
-}
-
-function clearOAuthHandoff() {
-  try {
-    sessionStorage.removeItem(OAUTH_CODE_KEY);
-    sessionStorage.removeItem(OAUTH_REDIRECT_KEY);
-  } catch {
-    /* ignore */
-  }
-  clearOAuthIntent();
-}
-
-/** Survives Strict Mode remounts so the one-time auth code is not exchanged twice. */
-let oauthCodeInFlight: string | null = null;
-
-function OAuthCallbackInner() {
+export default function OAuthCallbackPage() {
   const router = useRouter();
-  const params = useSearchParams();
+  const started = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const oauthError = params.get("error");
-    if (oauthError) {
-      setError(oauthProviderErrorMessage(oauthError));
-      return;
-    }
-
-    const code = params.get("code");
-    if (!code) {
-      setError("Missing authorization code from Google.");
-      return;
-    }
-
-    if (oauthCodeInFlight === code) return;
-    if (codeAlreadyUsed(code)) {
-      setError("This Google sign-in was already used. Go back and try Continue with Google again.");
-      return;
-    }
-    oauthCodeInFlight = code;
-    markCodeUsed(code);
-
-    const provider = readOAuthProvider(params.get("state"));
-    const state = params.get("state");
-    const redirectUri =
-      readStoredRedirectUri() || `${window.location.origin}/login/oauth/callback`;
-    const intent = readOAuthIntent();
-
+    if (started.current) return;
+    started.current = true;
     (async () => {
       try {
+        const params = await callbackParams();
+        const state = params.get("state");
+        const pending = consumeSignIn(state);
+        if (!pending) {
+          setError("This sign-in has expired. Start again in this tab.");
+          return;
+        }
+        const code = params.get("code");
+        const reason = params.get("error");
+        if (!code || reason) {
+          setError(reason === "access_denied" || reason === "user_cancelled_authorize"
+            ? "You cancelled sign-in."
+            : "Your sign-in could not be completed. Try again.");
+          return;
+        }
         const result = await api.loginWithOAuthCode(
-          provider,
-          code,
-          redirectUri,
-          intent,
-          state,
+          pending.provider, code, pending.redirect, pending.intent, state,
         );
-        clearOAuthHandoff();
         if (isMfaChallenge(result)) {
-          storeMfaChallenge(result);
-          // Hard navigation keeps challenge query intact across remounts.
-          window.location.assign(mfaChallengeHref(result));
+          router.replace(mfaChallengeHref(result));
           return;
         }
         kickoffBankSync();
-        window.location.assign("/dashboard");
+        router.replace(afterSignIn());
       } catch (err) {
-        oauthCodeInFlight = null;
-        try {
-          sessionStorage.removeItem(OAUTH_CODE_KEY);
-        } catch {
-          /* ignore */
-        }
-        clearOAuthIntent();
-        setError(authErrorMessage(err, "Sign-in failed. Please try again."));
+        setError(getApiStatus(err) === 409
+          ? "An account already exists. Use your original sign-in method."
+          : authErrorMessage(err, "Sign-in failed. Please try again."));
       }
     })();
-  }, [params, router]);
+  }, [router]);
 
   if (error) {
     return (
@@ -132,12 +77,12 @@ function OAuthCallbackInner() {
         <div className="auth-shell">
           <AuthBrand
             headline="Sign-in paused."
-            lede="Something went wrong finishing Google sign-in. You can go back and try again."
+            lede="Return to sign in to choose another method or try again."
           />
           <section className="auth-panel">
             <FadeIn y={10} className="auth-card">
               <h1>Sign-in failed</h1>
-              <p className="sub auth-error-detail">{error}</p>
+              <p role="alert" className="sub auth-error-detail">{error}</p>
               <button
                 type="button"
                 className="btn btn-primary btn-block"
@@ -153,12 +98,4 @@ function OAuthCallbackInner() {
   }
 
   return <WoneyLoader label="Signing you in…" />;
-}
-
-export default function OAuthCallbackPage() {
-  return (
-    <Suspense fallback={<WoneyLoader label="Signing you in…" />}>
-      <OAuthCallbackInner />
-    </Suspense>
-  );
 }

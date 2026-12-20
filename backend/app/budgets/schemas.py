@@ -10,6 +10,7 @@ class BudgetCreateRequest(BaseModel):
     name: str = Field(default="Monthly budget", min_length=1, max_length=120)
     mode: str = Field(default="flexible", pattern="^(flexible|zero_based)$")
     propose_from_history: bool = False
+    currency: str = Field(default="CAD", pattern="^[a-zA-Z]{3}$")
 
 
 class BudgetResponse(BaseModel):

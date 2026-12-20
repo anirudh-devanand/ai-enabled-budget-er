@@ -2,40 +2,51 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connections.models import Account, BankConnection, Transaction
+from app.connections.reporting import cash_scope
+from app.connections.service import reported_balance
 from app.enrichment.models import Category, Merchant, TransactionEnrichment
+from app.enrichment.rules import DEFAULT_CATEGORIES
 
 
-async def net_worth(db: AsyncSession, household_id: uuid.UUID) -> dict:
+async def net_worth(db: AsyncSession, household_id: uuid.UUID, currency: str = "CAD") -> dict:
+    """Report each currency independently. A partial sum is not a total."""
     result = await db.execute(
-        select(func.coalesce(func.sum(Account.balance), 0))
+        select(Account, BankConnection)
         .join(BankConnection, BankConnection.id == Account.connection_id)
-        .where(BankConnection.household_id == household_id)
+        .where(BankConnection.household_id == household_id, Account.hidden.is_(False))
+        .order_by(Account.created_at)
     )
-    total = Decimal(result.scalar_one())
-    accounts = (
-        await db.execute(
-            select(Account)
-            .join(BankConnection, BankConnection.id == Account.connection_id)
-            .where(BankConnection.household_id == household_id)
-        )
-    ).scalars().all()
+    totals: dict[str, Decimal | None] = {}
+    accounts = []
+    for account, bank in result.all():
+        code = account.currency
+        balance = reported_balance(account, bank)
+        accounts.append({
+            "id": account.id, "name": account.nickname or account.name, "type": account.type,
+            "balance": balance, "currency": code, "provider": bank.provider,
+            "last_synced_at": bank.last_synced_at, "sync_status": bank.status,
+        })
+        if bank.provider == "csv" and balance is None:
+            continue
+        subtotal = totals.get(code, Decimal(0))
+        if balance is None or subtotal is None or code == "XXX":
+            totals[code] = None
+        else:
+            totals[code] = subtotal + balance
     return {
-        "total": total,
-        "currency": accounts[0].currency if accounts else "CAD",
-        "accounts": [
-            {"id": a.id, "name": a.name, "balance": a.balance, "type": a.type} for a in accounts
-        ],
+        "total": totals.get(currency), "currency": currency,
+        "totals": totals, "accounts": accounts,
     }
 
 
 async def cash_flow(
-    db: AsyncSession, household_id: uuid.UUID, days: int = 90
+    db: AsyncSession, household_id: uuid.UUID, days: int = 90, currency: str = "CAD"
 ) -> list[dict]:
-    start = date.today() - timedelta(days=days)
+    start = date.today() - timedelta(days=days - 1)
     result = await db.execute(
         select(
             Transaction.date,
@@ -44,7 +55,7 @@ async def cash_flow(
         )
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
-        .where(BankConnection.household_id == household_id, Transaction.date >= start)
+        .where(cash_scope(household_id, currency, start))
         .group_by(Transaction.date)
         .order_by(Transaction.date)
     )
@@ -55,6 +66,7 @@ async def cash_flow(
         rows.append(
             {
                 "date": day,
+                "currency": currency,
                 "income": income,
                 "spending": abs(spend),
                 "net": income + spend,
@@ -64,9 +76,9 @@ async def cash_flow(
 
 
 async def spending_by_category(
-    db: AsyncSession, household_id: uuid.UUID, days: int = 30
+    db: AsyncSession, household_id: uuid.UUID, days: int = 30, currency: str = "CAD"
 ) -> list[dict]:
-    start = date.today() - timedelta(days=days)
+    start = date.today() - timedelta(days=days - 1)
     result = await db.execute(
         select(Category.id, Category.name, func.sum(Transaction.amount))
         .join(TransactionEnrichment, TransactionEnrichment.category_id == Category.id)
@@ -74,23 +86,22 @@ async def spending_by_category(
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
         .where(
-            BankConnection.household_id == household_id,
-            Transaction.date >= start,
+            cash_scope(household_id, currency, start),
             Transaction.amount < 0,
         )
         .group_by(Category.id, Category.name)
         .order_by(func.sum(Transaction.amount))
     )
     return [
-        {"category_id": cid, "name": name, "amount": abs(Decimal(total or 0))}
+        {"category_id": cid, "name": name, "currency": currency, "amount": abs(Decimal(total or 0))}
         for cid, name, total in result.all()
     ]
 
 
 async def income_by_category(
-    db: AsyncSession, household_id: uuid.UUID, days: int = 30
+    db: AsyncSession, household_id: uuid.UUID, days: int = 30, currency: str = "CAD"
 ) -> list[dict]:
-    start = date.today() - timedelta(days=days)
+    start = date.today() - timedelta(days=days - 1)
     result = await db.execute(
         select(Category.id, Category.name, func.sum(Transaction.amount))
         .join(TransactionEnrichment, TransactionEnrichment.category_id == Category.id)
@@ -98,24 +109,23 @@ async def income_by_category(
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
         .where(
-            BankConnection.household_id == household_id,
-            Transaction.date >= start,
+            cash_scope(household_id, currency, start),
             Transaction.amount > 0,
         )
         .group_by(Category.id, Category.name)
         .order_by(func.sum(Transaction.amount).desc())
     )
     return [
-        {"category_id": cid, "name": name, "amount": Decimal(total or 0)}
+        {"category_id": cid, "name": name, "currency": currency, "amount": Decimal(total or 0)}
         for cid, name, total in result.all()
     ]
 
 
 async def period_summary(
-    db: AsyncSession, household_id: uuid.UUID, days: int = 30
+    db: AsyncSession, household_id: uuid.UUID, days: int = 30, currency: str = "CAD"
 ) -> dict:
-    """Income / spending / net totals for the period (all txns, not only categorized)."""
-    start = date.today() - timedelta(days=days)
+    """Income, spending and net cash flow, including uncategorized transactions."""
+    start = date.today() - timedelta(days=days - 1)
     result = await db.execute(
         select(
             func.coalesce(func.sum(Transaction.amount).filter(Transaction.amount > 0), 0),
@@ -123,7 +133,7 @@ async def period_summary(
         )
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
-        .where(BankConnection.household_id == household_id, Transaction.date >= start)
+        .where(cash_scope(household_id, currency, start))
     )
     income, spend = result.one()
     income_total = Decimal(income or 0)
@@ -133,14 +143,14 @@ async def period_summary(
         "income_total": income_total,
         "spending_total": spending_total,
         "net": income_total - spending_total,
-        "currency": "CAD",
+        "currency": currency,
     }
 
 
 async def spending_by_merchant(
-    db: AsyncSession, household_id: uuid.UUID, days: int = 30, limit: int = 20
+    db: AsyncSession, household_id: uuid.UUID, days: int = 30, limit: int = 20, currency: str = "CAD"
 ) -> list[dict]:
-    start = date.today() - timedelta(days=days)
+    start = date.today() - timedelta(days=days - 1)
     result = await db.execute(
         select(Merchant.id, Merchant.name, func.sum(Transaction.amount))
         .join(TransactionEnrichment, TransactionEnrichment.merchant_id == Merchant.id)
@@ -148,8 +158,7 @@ async def spending_by_merchant(
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
         .where(
-            BankConnection.household_id == household_id,
-            Transaction.date >= start,
+            cash_scope(household_id, currency, start),
             Transaction.amount < 0,
         )
         .group_by(Merchant.id, Merchant.name)
@@ -157,55 +166,81 @@ async def spending_by_merchant(
         .limit(limit)
     )
     return [
-        {"merchant_id": mid, "name": name, "amount": abs(Decimal(total or 0))}
+        {"merchant_id": mid, "name": name, "currency": currency, "amount": abs(Decimal(total or 0))}
         for mid, name, total in result.all()
     ]
 
 
 async def sankey_flow(
-    db: AsyncSession, household_id: uuid.UUID, days: int = 30
+    db: AsyncSession, household_id: uuid.UUID, days: int = 30, currency: str = "CAD"
 ) -> dict:
-    """Income sources -> categories -> top merchants as nodes/links."""
-    start = date.today() - timedelta(days=days)
-    income_total = (
-        await db.execute(
-            select(func.coalesce(func.sum(Transaction.amount), 0))
-            .join(Account, Account.id == Transaction.account_id)
-            .join(BankConnection, BankConnection.id == Account.connection_id)
-            .where(
-                BankConnection.household_id == household_id,
-                Transaction.date >= start,
-                Transaction.amount > 0,
-            )
+    """Balance gross inflows and outflows through a single cash-flow node."""
+    start = date.today() - timedelta(days=days - 1)
+    # Only public category labels may leave this endpoint. Include unresolved
+    # transactions and those still waiting for enrichment in the same snapshot.
+    labels = dict(DEFAULT_CATEGORIES)
+    category = case(
+        (Category.slug.in_(labels.keys()), Category.slug), else_="uncategorized"
+    ).label("flow_category")
+    labels["uncategorized"] = "Uncategorized"
+    rows = await db.execute(
+        select(
+            category,
+            func.sum(Transaction.amount).filter(Transaction.amount > 0),
+            func.sum(Transaction.amount).filter(Transaction.amount < 0),
         )
-    ).scalar_one()
-    income_total = Decimal(income_total)
+        .select_from(Transaction)
+        .join(Account, Account.id == Transaction.account_id)
+        .join(BankConnection, BankConnection.id == Account.connection_id)
+        .outerjoin(TransactionEnrichment, TransactionEnrichment.transaction_id == Transaction.id)
+        .outerjoin(Category, Category.id == TransactionEnrichment.category_id)
+        .where(cash_scope(household_id, currency, start))
+        .group_by("flow_category")
+    )
+    incoming = []
+    outgoing = []
+    for slug, income, expense in rows:
+        if income:
+            incoming.append({
+                "id": f"in:{slug}", "label": labels[slug], "kind": "income", "value": income,
+            })
+        if expense:
+            outgoing.append({
+                "id": f"cat:{slug}", "label": labels[slug], "kind": "spending", "value": -expense,
+            })
 
-    cats = await spending_by_category(db, household_id, days)
-    merchants = await spending_by_merchant(db, household_id, days, limit=10)
+    income_total = sum((node["value"] for node in incoming), Decimal(0))
+    spending_total = sum((node["value"] for node in outgoing), Decimal(0))
+    net = income_total - spending_total
+    if net > 0:
+        outgoing.append({"id": "surplus", "label": "Surplus", "kind": "surplus", "value": net})
+    elif net < 0:
+        incoming.append({"id": "deficit", "label": "Deficit", "kind": "deficit", "value": -net})
 
-    nodes = [{"id": "income", "label": "Income"}]
+    nodes = []
     links = []
-    for c in cats:
-        node_id = f"cat:{c['category_id']}"
-        nodes.append({"id": node_id, "label": c["name"]})
-        links.append({"source": "income", "target": node_id, "value": float(c["amount"])})
-
-    for m in merchants:
-        node_id = f"merch:{m['merchant_id']}"
-        nodes.append({"id": node_id, "label": m["name"]})
-        # Link from a generic "spending" bucket is simplified: attach to largest category.
-        if cats:
-            links.append(
-                {
-                    "source": f"cat:{cats[0]['category_id']}",
-                    "target": node_id,
-                    "value": float(m["amount"]),
-                }
-            )
-
+    if incoming:
+        for side in (incoming, outgoing):
+            side.sort(key=lambda node: (-node["value"], node["id"]))
+        # Keep the original hub ID for clients that key links on "income".
+        hub = {
+            "id": "income", "label": "Cash flow", "kind": "hub",
+            "value": max(income_total, spending_total),
+        }
+        nodes = [*incoming, hub, *outgoing]
+        links = [
+            {"source": node["id"], "target": hub["id"], "value": node["value"]}
+            for node in incoming
+        ] + [
+            {"source": hub["id"], "target": node["id"], "value": node["value"]}
+            for node in outgoing
+        ]
     return {
+        "days": days,
+        "currency": currency,
         "income_total": income_total,
+        "spending_total": spending_total,
+        "net": net,
         "nodes": nodes,
         "links": links,
     }

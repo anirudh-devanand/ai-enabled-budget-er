@@ -28,7 +28,7 @@ class GoalCreateRequest(BaseModel):
     start_date: date | None = None
     notes: str | None = Field(default=None, max_length=2000)
     priority: str = Field(default="medium", pattern="^(low|medium|high)$")
-    currency: str = Field(default="CAD", min_length=3, max_length=3)
+    currency: str = Field(default="CAD", pattern="^[a-zA-Z]{3}$")
 
 
 class GoalUpdateRequest(BaseModel):
@@ -41,7 +41,7 @@ class GoalUpdateRequest(BaseModel):
     notes: str | None = Field(default=None, max_length=2000)
     priority: str | None = Field(default=None, pattern="^(low|medium|high)$")
     status: str | None = Field(default=None, pattern="^(active|paused|completed)$")
-    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    currency: str | None = Field(default=None, pattern="^[a-zA-Z]{3}$")
 
 
 class GoalContributeRequest(BaseModel):
@@ -85,6 +85,7 @@ class PlanResponse(BaseModel):
 
     id: uuid.UUID
     goal_id: uuid.UUID
+    currency: str
     summary: str
     monthly_surplus_needed: Decimal
     projected_completion: date | None
@@ -97,7 +98,7 @@ class ScenarioRequest(BaseModel):
 
 
 async def _enrich(db: AsyncSession, goal: Any) -> GoalResponse:
-    surplus = await service.monthly_surplus(db, goal.household_id)
+    surplus = await service.monthly_surplus(db, goal.household_id, goal.currency)
     extra = service.goal_progress_fields(goal, surplus)
     base = GoalResponse.model_validate(goal)
     return base.model_copy(update=extra)
@@ -191,6 +192,7 @@ async def build_plan(goal_id: uuid.UUID, user: CurrentUser, db: DbDep):
     return PlanResponse(
         id=plan.id,
         goal_id=plan.goal_id,
+        currency=goal.currency,
         summary=plan.summary,
         monthly_surplus_needed=plan.monthly_surplus_needed,
         projected_completion=plan.projected_completion,
@@ -210,6 +212,7 @@ async def get_plan(goal_id: uuid.UUID, user: CurrentUser, db: DbDep):
     return PlanResponse(
         id=plan.id,
         goal_id=plan.goal_id,
+        currency=goal.currency,
         summary=plan.summary,
         monthly_surplus_needed=plan.monthly_surplus_needed,
         projected_completion=plan.projected_completion,

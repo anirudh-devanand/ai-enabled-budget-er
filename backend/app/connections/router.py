@@ -269,14 +269,14 @@ async def create_snaptrade_portal(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "Brokerage linking is not configured yet",
         )
+    suffix = f"/connect?household={body.household_id}&snaptrade=return"
+    origin = settings.resolved_public_app_url()
+    redirect = body.custom_redirect or f"{origin}{suffix}"
+    destinations = [origin, *settings.cors_origin_list()]
+    if redirect not in {f"{site.rstrip('/')}{suffix}" for site in destinations}:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Use this household's Connect page")
     try:
         st_user_id, st_secret = await snaptrade_mod.ensure_snaptrade_user(db, user)
-        redirect = body.custom_redirect
-        if not redirect:
-            redirect = (
-                f"{settings.resolved_public_app_url()}/connect"
-                f"?household={body.household_id}&snaptrade=return"
-            )
         portal_url = await snaptrade_mod.create_portal_url(
             user_id=st_user_id,
             user_secret=st_secret,
@@ -332,9 +332,11 @@ async def complete_snaptrade_connection(
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
 
     auth = next((a for a in auths if str(a.get("id")) == body.authorization_id), None)
-    if auth is None:
-        # Still allow complete if portal returned an id we haven't listed yet.
-        auth = {"id": body.authorization_id}
+    if auth is None or auth.get("disabled"):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Brokerage connection is not ready. Check your brokerage and try again.",
+        )
 
     # Avoid duplicate connections for same authorization in this household.
     existing = await service.list_connections(db, body.household_id)
@@ -426,13 +428,13 @@ async def import_csv_statement(
     account_name: Annotated[str, Form()],
     file: UploadFile = File(...),
     account_type: Annotated[str, Form()] = "chequing",
-    currency: Annotated[str, Form()] = "CAD",
+    currency: Annotated[str, Form(pattern="^[a-zA-Z]{3}$")] = "CAD",
     institution_name: Annotated[str | None, Form()] = None,
 ):
     await _require_mfa_enabled(user, db, request)
     await _require_membership(db, user, household_id)
     await _require_owner(db, user, household_id)
-    raw = await file.read()
+    raw = await file.read(5_000_001)
     if not raw:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Empty file")
     if len(raw) > 5_000_000:
@@ -603,7 +605,7 @@ async def patch_account(
         hidden=body.hidden,
     )
     return AccountResponse(
-        **service.account_to_response(account, bank.institution_name if bank else None)
+        **service.account_to_response(account, bank)
     )
 
 
@@ -627,10 +629,10 @@ async def list_accounts(
     for a in accounts:
         if a.hidden and not include_hidden:
             continue
-        conn = connections.get(a.connection_id)
+        conn = connections[a.connection_id]
         out.append(
             AccountResponse(
-                **service.account_to_response(a, conn.institution_name if conn else None)
+                **service.account_to_response(a, conn)
             )
         )
     return out
@@ -648,7 +650,7 @@ async def get_account(account_id: uuid.UUID, user: CurrentUser, db: DbDep):
         db, bank.household_id, 30, 0, account_id=account_id
     )
     enrichments, merchants, categories = await enrichment_maps(db, [t.id for t in items])
-    base = service.account_to_response(account, bank.institution_name)
+    base = service.account_to_response(account, bank)
     return AccountDetailResponse(
         **base,
         recent_transactions=_tx_responses(items, enrichments, merchants, categories),
