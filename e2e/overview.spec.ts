@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -196,4 +197,49 @@ test("email sign-in remains usable if the provider list is malformed", async ({p
     await expect(page.locator("#email")).toBeEditable();
     await expect(page.locator("#password")).toBeEditable();
   }
+});
+
+test("account creation stays complete after a sign-in code failure", async ({page}) => {
+  const attempts: string[] = [];
+  await page.route("**/v1/**", route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== "http://127.0.0.1:18127") return route.abort();
+    if (url.pathname === "/v1/auth/oauth/providers") return route.fulfill({json:{providers:[]}});
+    attempts.push(url.pathname);
+    if (url.pathname === "/v1/auth/register") return route.fulfill({status:201, json:{id:"sample"}});
+    if (url.pathname === "/v1/auth/login" && attempts.length === 3) return route.fulfill({json:{
+      mfa_required:true, challenge_token:randomUUID(), primary_method:"email", expires_in_seconds:300,
+    }});
+    if (url.pathname === "/v1/auth/login") return route.fulfill({status:503, json:{
+      detail:"We couldn't send a sign-in code. Try signing in again in a few minutes.",
+    }});
+    return route.fulfill({status:404, json:{}});
+  });
+  await page.setViewportSize({width:390, height:844});
+  await page.emulateMedia({colorScheme:"dark"});
+  await page.goto("/register");
+  await page.getByLabel("Full name").fill("Maple Tester");
+  await page.getByLabel("Email", {exact:true}).fill("sample@example.com");
+  await page.getByLabel("Password", {exact:true}).fill(randomUUID() + "Z9!");
+  await page.getByRole("button", {name:"Create account"}).click();
+  await expect(page.getByRole("heading", {name:"Account created"})).toBeVisible();
+  await expect(page.locator("main").getByRole("alert")).toContainText("couldn't send a sign-in code");
+  await expect(page.locator("main").getByRole("alert")).toHaveCSS("background-color", "rgb(255, 240, 237)");
+  await expect(page.getByText(/same email and password/)).toBeVisible();
+  await expect(page.getByRole("button", {name:"Create account"})).toHaveCount(0);
+  await expect(page.locator('input[type="password"]')).toHaveCount(0);
+  const retry = page.getByRole("link", {name:"Go to sign in"});
+  await expect(retry).toHaveAttribute("href", "/login");
+  await expect(retry).toHaveCSS("color", "rgb(255, 255, 255)");
+  await fits(page);
+  await retry.press("Enter");
+  await expect(page).toHaveURL("/login");
+  await expect(page.getByLabel("Password", {exact:true})).toHaveValue("");
+  expect(attempts).toEqual(["/v1/auth/register", "/v1/auth/login"]);
+  await page.getByLabel("Email", {exact:true}).fill("sample@example.com");
+  await page.getByLabel("Password", {exact:true}).fill(randomUUID() + "Z9!");
+  await page.getByRole("button",{name:"Sign in", exact:true}).click();
+  await expect(page).toHaveURL("/login/mfa");
+  await expect(page.getByRole("heading",{name:"Confirm it’s you"})).toBeVisible();
+  expect(attempts).toEqual(["/v1/auth/register", "/v1/auth/login", "/v1/auth/login"]);
 });

@@ -201,6 +201,8 @@ button:disabled {cursor:default}
 .auth-shell {max-width:1050px;gap:0;box-shadow:var(--shadow);border-radius:24px;overflow:hidden;background:var(--surface)}
 .auth-panel .auth-card {--auth-ink:#1d1d1b;--auth-ink-hover:#181817;border:0;border-radius:0;box-shadow:none;padding:clamp(30px,4vw,60px);--muted:#615f5b;--text:#20201e;--border:#e5e3df;--danger:#aa2929;--accent:#1d1d1b}
 .auth-panel .auth-card h1 {font-size:2.35rem;line-height:1.09;font-weight:520;color:#181817}
+.auth-panel .auth-card .error {--danger-soft:#fff0ed;--danger:#8e2420;line-height:1.5}
+.auth-panel .auth-card a.btn-primary {text-decoration:none;display:flex;justify-content:center;align-items:center}
 .auth .auth-brand {border-radius:0;background:#f2efe8;color:#181817;justify-content:flex-start;gap:clamp(38px,6vw,84px);padding:44px 36px 0;overflow:hidden}
 .auth-brand .wordmark,.auth-brand .headline,.auth-brand .lede {color:#181817}
 .auth-brand .headline {font-size:clamp(2.2rem,3.8vw,3.7rem);font-weight:470;line-height:1;letter-spacing:-.04em}
