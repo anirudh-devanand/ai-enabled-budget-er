@@ -2,11 +2,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { connectUrl, dayLabel, flowCurrencies, isInvestment, outdated, syncedAt, validGoalAmount } from "../src/mobile.ts";
+import { allowCloudAI, cashReportRows, connectUrl, dayLabel, flowCurrencies, initialRowSelection, isInvestment, outdated, statementType, syncedAt, validGoalAmount } from "../src/mobile.ts";
+import { analyzeView, assistantReportPrompt, defaultView, parseViewPrompt } from "../../../packages/api-client/src/explore.ts";
 import { money, passwordScore } from "../src/theme.ts";
 
 test("bank, brokerage and CSV handoffs use the current domain without account identifiers", () => {
-  for (const method of ["plaid", "brokerages", "csv"]) {
+  for (const method of ["plaid", "flinks", "brokerages", "csv"]) {
     const expected = "https://woneyai.vercel.app/connect?tab=" + method;
     assert.equal(connectUrl(method), expected);
     assert.equal(connectUrl(method, "https://woneyai.vercel.app/connect/"), expected);
@@ -81,4 +82,96 @@ test("goal inputs reject confusing grouping, negative numbers, zero and excess d
 test("registration feedback includes length, casing and number or symbol", () => {
   assert.equal(passwordScore("long example Phrase").score, 4);
   assert.equal(passwordScore("thelowercase").score, 2);
+});
+
+test("document selection accepts only PDF/CSV and checks known file sizes before upload", () => {
+  assert.equal(statementType("Statement.PDF", 5_000_000), "application/pdf");
+  assert.equal(statementType("January.CsV"), "text/csv");
+  assert.equal(statementType("report.pdf.txt", 800), null);
+  assert.equal(statementType("empty.pdf", 0), null);
+  assert.equal(statementType("huge.csv", 5_000_001), null);
+});
+
+test("preview does not select duplicates or previously imported rows by default", () => {
+  assert.deepEqual(initialRowSelection([
+    { id: "a", duplicate: false, already_imported: false },
+    { id: "b", duplicate: true, already_imported: false },
+    { id: "c", duplicate: false, already_imported: true },
+  ]), ["a"]);
+});
+
+test("cloud requests stay off until available, opted in and confirmed", () => {
+  const on = { enabled: true, available: true };
+  assert.equal(allowCloudAI(), false);
+  assert.equal(allowCloudAI({ ...on, enabled: false }), false);
+  assert.equal(allowCloudAI({ ...on, available: false }), false);
+  assert.equal(allowCloudAI(on, true), false);
+  assert.equal(allowCloudAI(on, false, "Offline"), false);
+  assert.equal(allowCloudAI(on), true);
+});
+
+test("mobile chart prompts split delivery from other restaurants, preserving currency and period", () => {
+  const view = defaultView("CAD", 30, new Date("2026-11-30T12:00:00"));
+  const rows = [
+    ["UBER EATS", "-20.00"], ["Pizza Bistro", "-82.00"], ["Uber Eats", "-17.00"],
+    ["Uber Eats", "-8.00", "USD"], ["Uber Eats", "-9.00", "CAD", "2026-10-31"], ["AMZN Mktp", "-5.00"],
+  ].map(([display_name, amount, currency = "CAD", date = "2026-11-26"], i) => ({
+    display_name, amount, currency, date, id: String(i), raw_description: display_name, category_name: null,
+  }));
+  const comparison = parseViewPrompt("Compare Uber Eats vs other restaurants as a bar chart", view);
+  const result = analyzeView(rows, comparison);
+  assert.deepEqual(result.spending.map((x) => x.amount), ["82.00", "37.00"]);
+  assert.equal(result.sankey.spending_total, 119);
+  const pie = parseViewPrompt("Amazon as a pie chart", comparison);
+  assert.equal(pie.chart, "pie");
+  assert.equal(analyzeView(rows, pie).sankey.spending_total, 5);
+});
+
+test("Assistant routes visual requests to reports and keeps ordinary messages in chat", () => {
+  for (const text of ["What are my balances?", "List my goals", "How much did I spend on groceries?", "How much did I earn?"]) {
+    assert.equal(assistantReportPrompt(text), undefined);
+  }
+  for (const text of ["Uber Eats vs other restaurants", "Amazon versus groceries", "Show my spending by merchant"]) {
+    assert.equal(assistantReportPrompt(text), text);
+  }
+  for (const [text, chart] of [
+    ["Show me a pie chart by merchant", "pie"], ["Cash flow as a Sankey", "sankey"],
+    ["Bar chart of groceries", "bar"], ["Line graph over time", "line"], ["List my transactions", "list"],
+  ]) {
+    assert.equal(parseViewPrompt(assistantReportPrompt(text), defaultView()).chart, chart);
+  }
+});
+
+test("Insights and Assistant exclude investment activity, including uploads, before computing each currency", async () => {
+  const source = {
+    async listAccounts(id, includeHidden) {
+      assert.equal(id, "synthetic");
+      assert.equal(includeHidden, true);
+      return [
+        { id: "bank", type: "chequing" }, { id: "card", type: "credit" },
+        { id: "file", type: "investment", provider: "csv" }, { id: "broker", type: "Brokerage" },
+        { id: "fund", type: "securities" }, { id: "linked", type: "other", provider: "snaptrade" },
+      ];
+    },
+    async listAllTransactions(id) {
+      assert.equal(id, "synthetic");
+      return [
+        ["bank", "-21.00"], ["card", "-44.00", "Pizza Bistro"], ["bank", "-17.00", "Uber Eats", "USD"],
+        ["file", "-5500"], ["broker", "650"], ["fund", "-300"], ["linked", "18"], ["unknown", "-100"],
+      ].map(([account_id, amount, display_name = "Uber Eats", currency = "CAD"], index) => ({
+        id: String(index), account_id, amount, display_name, currency, raw_description: display_name,
+        category_name: null, date: "2026-11-22",
+      }));
+    },
+  };
+  const rows = await cashReportRows(source, "synthetic");
+  assert.deepEqual(rows.map((row) => row.account_id), ["bank", "card", "bank"]);
+  const prompt = assistantReportPrompt("Compare Uber Eats and other restaurants as a pie chart");
+  const view = parseViewPrompt(prompt, defaultView("CAD", 0));
+  assert.equal(view.chart, "pie");
+  assert.equal(view.compare, "other restaurants");
+  assert.deepEqual(analyzeView(rows, view).spending.map((s) => s.amount), ["44.00", "21.00"]);
+  const usd = parseViewPrompt(assistantReportPrompt("Uber Eats vs other restaurants in USD"), view);
+  assert.equal(analyzeView(rows, usd).sankey.spending_total, 17);
+  await assert.rejects(cashReportRows({ ...source, async listAccounts() { throw new Error("offline"); } }, "synthetic"), /offline/);
 });

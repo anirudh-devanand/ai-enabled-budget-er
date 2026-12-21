@@ -42,7 +42,10 @@ def _eid(raw: str) -> str:
 
 
 def _host(env: str) -> str:
-    return _HOSTS.get(env.strip().lower(), _HOSTS["sandbox"])
+    host = _HOSTS.get(env.strip().lower())
+    if not host:
+        raise ProviderError("Plaid is unavailable. Check the provider configuration.")
+    return host
 
 
 def _map_account_type(subtype: str | None, type_: str | None) -> str:
@@ -193,25 +196,22 @@ class PlaidProvider:
         try:
             async with httpx.AsyncClient(timeout=60.0) as client:
                 resp = await client.post(url, json=body)
-        except httpx.HTTPError as exc:
-            raise ProviderError(f"Plaid network error: {exc}") from exc
+        except httpx.HTTPError:
+            raise ProviderError("Plaid could not be reached. Try again later.") from None
         try:
             data = resp.json()
         except ValueError as exc:
             raise ProviderError(f"Plaid returned non-JSON ({resp.status_code})") from exc
         if resp.status_code >= 400:
             code = data.get("error_code") if isinstance(data, dict) else None
-            err = (
-                (data.get("error_message") if isinstance(data, dict) else None)
-                or code
-                or resp.text
-            )
             if code == "ITEM_LOGIN_REQUIRED":
                 raise ProviderError(
                     "Your bank needs you to sign in again. Reconnect it with Plaid Link update mode.",
                     code=code,
                 )
-            raise ProviderError(f"Plaid {path} failed: {err}", code=str(code) if code else None)
+            raise ProviderError("Plaid could not complete the request. Try again shortly.", code=code)
+        if not isinstance(data, dict):
+            raise ProviderError("Plaid returned an incomplete response.")
         return data
 
 

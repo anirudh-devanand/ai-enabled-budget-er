@@ -1,4 +1,5 @@
 import os
+import re
 from functools import lru_cache
 
 from pydantic import field_validator
@@ -59,6 +60,7 @@ class Settings(BaseSettings):
     flinks_base_url: str = "https://toolbox-api.private.fin.ag"
     flinks_customer_id: str = "43387ca6-0391-4c82-857d-70d95f087ecb"
     flinks_auth_key: str | None = None
+    flinks_api_key: str | None = None
     flinks_days_of_transactions: str = "Days365"
 
     # Plaid (primary indie path). Sandbox free; Trial/Production for real CA banks.
@@ -74,15 +76,12 @@ class Settings(BaseSettings):
     snaptrade_client_id: str | None = None
     snaptrade_consumer_key: str | None = None
 
-    # Optional LLM (Anthropic). When unset, enrichment/assistant skip LLM stages.
+    # Optional assistant suggestions. Enrichment never uses external providers.
     llm_api_key: str | None = None
     llm_provider: str = "anthropic"
-    llm_model: str = "claude-sonnet-4-6"
+    llm_model: str = "claude-haiku-5-5"
     embedding_match_threshold: float = 0.72
-    llm_enrichment_min_confidence: float = 0.7
-    # Assistant privacy: strict (default) redacts PII before public LLM calls.
-    # Set WONEY_LLM_PRIVACY_MODE=off only for local debugging.
-    llm_privacy_mode: str = "strict"  # strict | off
+    # The old privacy override is ignored. No setting may enable free text outbound.
     # Force offline tools-only assistant (no Anthropic/OpenAI) when false.
     llm_enabled: bool = True
 
@@ -122,6 +121,7 @@ class Settings(BaseSettings):
         "ops_token",
         "llm_api_key",
         "flinks_auth_key",
+        "flinks_api_key",
         "resend_api_key",
         "email_from",
         "public_app_url",
@@ -156,8 +156,30 @@ class Settings(BaseSettings):
         return "https://woneyai.vercel.app"
 
     @property
+    def flinks_connect_url(self) -> str | None:
+        base = self.flinks_base_url.strip().rstrip("/").lower()
+        match = re.fullmatch(r"https://([a-z0-9-]+)-api\.private\.fin\.ag", base)
+        if not (match and self.flinks_auth_key and self.flinks_api_key and self.flinks_customer_id.strip()):
+            return None
+        return f"https://{match[1]}-iframe.private.fin.ag/v2/"
+
+    @property
+    def flinks_mode(self) -> str:
+        if not (url := self.flinks_connect_url):
+            return "disabled"
+        return "test" if url.startswith("https://toolbox-") else "live"
+
+    @property
+    def plaid_mode(self) -> str:
+        if self.plaid_client_id and self.plaid_secret:
+            return {"sandbox": "test", "development": "live", "production": "live"}.get(
+                self.plaid_env.strip().lower(), "disabled"
+            )
+        return "disabled"
+
+    @property
     def plaid_configured(self) -> bool:
-        return bool(self.plaid_client_id and self.plaid_secret)
+        return self.plaid_mode != "disabled"
 
     @property
     def snaptrade_configured(self) -> bool:
@@ -165,12 +187,12 @@ class Settings(BaseSettings):
 
     @property
     def llm_privacy_strict(self) -> bool:
-        return (self.llm_privacy_mode or "strict").strip().lower() != "off"
+        return True
 
     @property
     def llm_outbound_enabled(self) -> bool:
         """True when a key is set AND llm_enabled allows public AI calls."""
-        return bool(self.llm_api_key) and bool(self.llm_enabled)
+        return self.llm_provider == "anthropic" and bool(self.llm_api_key) and self.llm_enabled
 
     @property
     def google_oauth_configured(self) -> bool:

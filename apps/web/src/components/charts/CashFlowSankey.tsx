@@ -48,7 +48,7 @@ export function CashFlowSankey({ householdId, days, currency }: {
   return <FlowDiagram {...result} />;
 }
 
-export function FlowDiagram({ data, graph = sankeyLayout(data) }: { data: SankeyResponse; graph?: Diagram }) {
+export function FlowDiagram({ data, graph = sankeyLayout(data), period }: { data: SankeyResponse; graph?: Diagram; period?:string }) {
   const [selected, select] = useState<string>();
   const [hovered, hover] = useState<string>();
   const { width, height, hub, barWidth, left, right } = graph;
@@ -65,7 +65,7 @@ export function FlowDiagram({ data, graph = sankeyLayout(data) }: { data: Sankey
       <b>{active ? active.label + " · " + money(active.value) : balance}</b>
       <span>{active
         ? new Intl.NumberFormat("en-CA", {style:"percent", maximumFractionDigits:1}).format(active.value / total) + " of cash flow"
-        : "Last " + data.days + " days"}</span>
+         : period ?? ("Last " + data.days + " days")}</span>
     </figcaption>
     <div className={styles.head} aria-hidden><span>{headers[0]}</span><span>{headers[1]}</span></div>
     <div className={styles.chart}>

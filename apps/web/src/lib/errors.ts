@@ -50,7 +50,7 @@ export function parseItemLoginRequired(err: unknown): BankReauthTarget | null {
   const obj = getApiDetailObject(err);
   if (obj) {
     const code = typeof obj.code === "string" ? obj.code : "";
-    if (code === "ITEM_LOGIN_REQUIRED") {
+    if (code === "ITEM_LOGIN_REQUIRED" || code === "FLINKS_LOGIN_REQUIRED") {
       const connectionId = typeof obj.connection_id === "string" ? obj.connection_id : "";
       const householdId = typeof obj.household_id === "string" ? obj.household_id : "";
       if (connectionId && householdId) {
@@ -83,7 +83,7 @@ export function parseItemLoginRequired(err: unknown): BankReauthTarget | null {
 }
 
 export function reconnectPath(target: BankReauthTarget): string {
-  return `/connect?household=${encodeURIComponent(target.householdId)}&reconnect=${encodeURIComponent(target.connectionId)}`;
+  return `/connect?${target.code === "FLINKS_LOGIN_REQUIRED" ? "tab=flinks&" : ""}household=${encodeURIComponent(target.householdId)}&reconnect=${encodeURIComponent(target.connectionId)}`;
 }
 
 export function getApiStatus(err: unknown): number | null {
@@ -169,8 +169,7 @@ function mapKnownDetail(detail: string, status: number | null): string | null {
 
   if (
     lower.includes("already registered") ||
-    lower.includes("already exists") ||
-    status === 409
+    lower.includes("email already exists")
   ) {
     return "An account with this email already exists. Sign in or reset your password.";
   }
@@ -246,7 +245,7 @@ function statusFallback(status: number | null, fallback: string): string {
   if (status === 403) return "You don’t have permission to do that.";
   if (status === 404) return "We couldn’t find what you were looking for.";
   if (status === 409) {
-    return "An account with this email already exists. Sign in or reset your password.";
+    return "This item already exists or has changed. Refresh to check before trying again.";
   }
   if (status === 422 || status === 400) return "Please check your details and try again.";
   if (status === 429) return "Too many attempts. Try again in a few minutes.";

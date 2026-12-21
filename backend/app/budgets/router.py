@@ -16,6 +16,7 @@ from app.budgets.schemas import (
 from app.connections.service import user_in_household
 from app.core.database import get_db
 from app.core.deps import get_current_user
+from app.enrichment.service import category_for_household
 from app.users.models import User
 
 router = APIRouter(prefix="/v1/budgets", tags=["budgets"])
@@ -65,6 +66,8 @@ async def set_target(
     budget = await service.get_budget_for_user(db, budget_id, user.id)
     if budget is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Budget not found")
+    if not await category_for_household(db, budget.household_id, body.category_id):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown category")
     bc = await service.set_category_target(
         db, budget.id, body.category_id, body.target, body.rollover
     )

@@ -2,7 +2,8 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connections.service import get_transaction_for_user, user_in_household
@@ -13,6 +14,7 @@ from app.enrichment.models import Category
 from app.enrichment.schemas import (
     CHIP_COLORS,
     ICON_KEYS,
+    CategoryCreate,
     CategoryPreferenceUpdate,
     CategoryResponse,
     TransactionCorrectionRequest,
@@ -34,13 +36,19 @@ async def list_icon_options(_: CurrentUser):
 
 @categories_router.get("/", response_model=list[CategoryResponse])
 async def list_categories(
-    _: CurrentUser,
+    user: CurrentUser,
     db: DbDep,
     household_id: uuid.UUID | None = Query(default=None),
 ):
+    if household_id is not None and not await user_in_household(db, user.id, household_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Household not found")
     await service.ensure_default_categories(db)
     await db.commit()
-    result = await db.execute(select(Category).order_by(Category.name))
+    result = await db.execute(
+        select(Category).where(
+            Category.household_id.is_(None) | (Category.household_id == household_id)
+        ).order_by(Category.name)
+    )
     categories = list(result.scalars().all())
     prefs = {}
     if household_id is not None:
@@ -53,12 +61,40 @@ async def list_categories(
                 id=c.id,
                 slug=c.slug,
                 name=c.name,
+                is_custom=c.household_id is not None,
                 parent_id=c.parent_id,
                 icon_key=pref.icon_key if pref else prefs_service.default_icon_for_slug(c.slug),
                 color=pref.color if pref else prefs_service.default_color_for_slug(c.slug),
             )
         )
     return out
+
+
+@categories_router.post("/", response_model=CategoryResponse, status_code=201)
+async def create_category(body: CategoryCreate, user: CurrentUser, db: DbDep):
+    if not await user_in_household(db, user.id, body.household_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Household not found")
+    await service.ensure_default_categories(db)
+    name = " ".join(body.name.split())
+    existing = await db.scalar(
+        select(Category.id).where(
+            Category.household_id.is_(None) | (Category.household_id == body.household_id),
+            func.lower(Category.name) == func.lower(name),
+        )
+    )
+    if existing or name.casefold() == "uncategorized":
+        raise HTTPException(409, "That category already exists")
+    category = Category(household_id=body.household_id, slug=f"custom-{uuid.uuid4().hex}", name=name)
+    db.add(category)
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(409, "That category already exists") from None
+    return CategoryResponse(
+        id=category.id, name=category.name, slug=category.slug, parent_id=None, is_custom=True,
+        icon_key="other", color=prefs_service.default_color_for_slug(category.slug),
+    )
 
 
 @categories_router.put("/{category_id}/preference", response_model=CategoryResponse)
@@ -71,7 +107,7 @@ async def update_category_preference(
 ):
     if not await user_in_household(db, user.id, household_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Household not found")
-    category = await db.get(Category, category_id)
+    category = await service.category_for_household(db, household_id, category_id)
     if category is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Category not found")
     try:
@@ -84,6 +120,7 @@ async def update_category_preference(
         id=category.id,
         slug=category.slug,
         name=category.name,
+        is_custom=category.household_id is not None,
         parent_id=category.parent_id,
         icon_key=pref.icon_key,
         color=pref.color,
@@ -102,7 +139,7 @@ async def correct_transaction_category(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Transaction not found")
     transaction, household_id = found
 
-    category = await db.get(Category, body.category_id)
+    category = await service.category_for_household(db, household_id, body.category_id)
     if category is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown category")
 

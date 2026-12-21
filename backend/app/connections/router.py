@@ -1,21 +1,19 @@
 import uuid
-from datetime import UTC, date, datetime
+from datetime import date
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.security_events import record_security_event
-from app.connections import service
-from app.connections.csv_import import parse_bank_csv
+from app.connections import service, statements
+from app.connections import snaptrade as snaptrade_mod
 from app.connections.demo_seed import DemoSeedProvider
 from app.connections.flinks import FlinksProvider
 from app.connections.models import BankConnection
 from app.connections.plaid import PlaidProvider
 from app.connections.provider import BankProvider, ProviderError, ProviderSnapshot
-from app.connections import snaptrade as snaptrade_mod
-from app.connections.snaptrade import SnapTradeProvider
 from app.connections.schemas import (
     AccountDetailResponse,
     AccountResponse,
@@ -23,6 +21,8 @@ from app.connections.schemas import (
     ConnectionCreateRequest,
     ConnectionResponse,
     CsvImportResponse,
+    FlinksPortalRequest,
+    FlinksPortalResponse,
     HoldingListResponse,
     HoldingResponse,
     PlaidExchangeRequest,
@@ -35,10 +35,12 @@ from app.connections.schemas import (
     TransactionListResponse,
     TransactionResponse,
 )
+from app.connections.snaptrade import SnapTradeProvider
+from app.connections.statement_upload import read_upload
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.enrichment.normalize import prettify_descriptor
-from app.enrichment.service import enrichment_maps, enrich_transactions
+from app.enrichment.service import enrichment_maps
 from app.users.models import User
 
 router = APIRouter(prefix="/v1/connections", tags=["connections"])
@@ -57,7 +59,7 @@ class CompositeBankProvider:
     async def fetch_snapshot(self, login_id: str) -> ProviderSnapshot:
         if login_id.startswith("demo-seed:"):
             return await self._demo.fetch_snapshot(login_id)
-        if login_id.startswith("access-") or login_id.startswith("plaid:"):
+        if login_id.startswith(("access-", "plaid:")):
             token = login_id.removeprefix("plaid:")
             return await self._plaid.fetch_snapshot(token)
         if login_id.startswith("snaptrade:"):
@@ -151,7 +153,7 @@ async def create_plaid_link_token(
             )
         from app.core.security import decrypt_secret
 
-        access_token = decrypt_secret(connection.login_id_encrypted)
+        access_token = decrypt_secret(connection.login_id_encrypted).removeprefix("plaid:")
         update_mode = True
     try:
         token = await PlaidProvider().create_link_token(
@@ -419,64 +421,57 @@ async def list_household_holdings(
     )
 
 
-@router.post("/import", response_model=CsvImportResponse, status_code=status.HTTP_201_CREATED)
-async def import_csv_statement(
-    user: CurrentUser,
-    db: DbDep,
-    request: Request,
-    household_id: Annotated[uuid.UUID, Form()],
-    account_name: Annotated[str, Form()],
-    file: UploadFile = File(...),
-    account_type: Annotated[str, Form()] = "chequing",
-    currency: Annotated[str, Form(pattern="^[a-zA-Z]{3}$")] = "CAD",
-    institution_name: Annotated[str | None, Form()] = None,
-):
+async def _statement_upload(user: User, db: AsyncSession, request: Request, *, confirmation=False):
     await _require_mfa_enabled(user, db, request)
-    await _require_membership(db, user, household_id)
-    await _require_owner(db, user, household_id)
-    raw = await file.read(5_000_001)
-    if not raw:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Empty file")
-    if len(raw) > 5_000_000:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "File too large (max 5 MB)")
-    try:
-        snapshot = parse_bank_csv(
-            raw,
-            account_name=account_name.strip() or "Imported account",
-            account_type=account_type.strip() or "chequing",
-            currency=currency.strip() or "CAD",
-            institution_name=(institution_name or "").strip() or file.filename or "CSV import",
-        )
-    except ProviderError as exc:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
+    upload = await read_upload(request, confirmation=confirmation)
+    opts = upload.options
+    await _require_membership(db, user, opts.household_id)
+    if opts.purpose != "assistant" or confirmation:
+        await _require_owner(db, user, opts.household_id)
+    return upload
 
-    login_id = f"csv:{uuid.uuid4()}"
-    connection = await service.create_connection(
-        db,
-        household_id,
-        login_id,
-        provider="csv",
-        institution_name=snapshot.institution_name,
-    )
-    new_transactions = await service._apply_snapshot(db, connection, snapshot)
-    await enrich_transactions(db, connection.household_id, new_transactions)
-    connection.institution_name = snapshot.institution_name
-    connection.status = "active"
-    connection.last_synced_at = datetime.now(UTC)
-    await db.commit()
-    await db.refresh(connection)
-    await record_security_event(
-        db,
-        event_type="csv_import",
-        user_id=user.id,
-        request=request,
-        meta={"connection_id": str(connection.id), "imported": len(new_transactions)},
-        commit=True,
-    )
-    return CsvImportResponse(
-        connection=ConnectionResponse.model_validate(connection),
-        imported_transactions=len(new_transactions),
-    )
+
+@router.post("/import/preview", response_model=statements.Preview)
+async def preview_statement(user: CurrentUser, db: DbDep, request: Request, response: Response):
+    upload = await _statement_upload(user, db, request)
+    response.headers["Cache-Control"] = "private, no-store"
+    preview, *_ = await statements.review(db, user.id, upload)
+    return preview
+
+
+@router.post("/import/confirm", response_model=CsvImportResponse, status_code=201)
+async def confirm_statement(user: CurrentUser, db: DbDep, request: Request):
+    upload = await _statement_upload(user, db, request, confirmation=True)
+    return await statements.save(db, user.id, request, upload)
+
+
+@router.post("/import", response_model=CsvImportResponse, status_code=201, deprecated=True)
+async def import_csv_statement(user: CurrentUser, db: DbDep, request: Request):
+    """Legacy clients may save a clean, unambiguous CSV in one request."""
+    upload = await _statement_upload(user, db, request)
+    return await statements.save(db, user.id, request, upload, legacy=True)
+
+
+@router.post("/flinks/portal", response_model=FlinksPortalResponse)
+async def flinks_portal(
+    body: FlinksPortalRequest, user: CurrentUser, db: DbDep, request: Request, response: Response
+):
+    from app.core.security import decrypt_secret
+
+    await _require_mfa_enabled(user, db, request)
+    await _require_membership(db, user, body.household_id)
+    await _require_owner(db, user, body.household_id)
+    login_id = None
+    if body.connection_id:
+        connection = await service.get_connection_for_user(db, body.connection_id, user.id)
+        if not connection or connection.household_id != body.household_id or connection.provider != "flinks":
+            raise HTTPException(404, "Flinks connection not found")
+        login_id = decrypt_secret(connection.login_id_encrypted)
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        return FlinksPortalResponse(portal_url=await FlinksProvider().portal(login_id))
+    except ProviderError as exc:
+        raise HTTPException(503, str(exc)) from None
 
 
 @router.post("/", response_model=ConnectionResponse, status_code=status.HTTP_201_CREATED)
@@ -491,6 +486,15 @@ async def create_connection(
     await _require_membership(db, user, body.household_id)
     await _require_owner(db, user, body.household_id)
     is_demo = body.login_id.startswith("demo-seed:")
+    if not is_demo and isinstance(provider, CompositeBankProvider):
+        from app.core.config import get_settings
+
+        if not get_settings().flinks_connect_url:
+            raise HTTPException(503, "Flinks is unavailable. Import a statement instead.")
+        try:
+            uuid.UUID(body.login_id)
+        except ValueError:
+            raise HTTPException(400, "Finish connecting with Flinks and try again.") from None
     provider_name = "demo" if is_demo else "flinks"
     connection = await service.create_connection(
         db, body.household_id, body.login_id, provider=provider_name
@@ -569,11 +573,11 @@ async def resync_connection(
             meta={"connection_id": str(connection_id)},
             commit=True,
         )
-        if getattr(exc, "code", None) == "ITEM_LOGIN_REQUIRED":
+        if exc.code in {"ITEM_LOGIN_REQUIRED", "FLINKS_LOGIN_REQUIRED"}:
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 detail={
-                    "code": "ITEM_LOGIN_REQUIRED",
+                    "code": exc.code,
                     "message": (
                         "Your bank needs you to sign in again before sync can continue. "
                         "Reconnect restores the existing link — it won’t create a duplicate."

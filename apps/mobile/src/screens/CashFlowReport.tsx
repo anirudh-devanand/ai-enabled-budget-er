@@ -1,12 +1,10 @@
-import { useCallback, useState } from "react";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from "react-native";
+import { useState } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Path, Rect } from "react-native-svg";
 import { sankeyLayout, type SankeyBand, type SankeyResponse } from "@woney/api-client";
-import { api } from "../api";
-import { Link, Notice, ui } from "../components/Ledger";
-import { flowCurrencies } from "../mobile";
+import { ui } from "../components/Ledger";
 import { colors, money } from "../theme";
-import { useData } from "./data";
+
 
 const limit = 4;
 const income = ["#307979", "#637DA2", "#9484AE", "#748587"];
@@ -35,77 +33,15 @@ function layoutFor(data: SankeyResponse) {
 
 type Chart = ReturnType<typeof layoutFor>;
 
-export function CashFlowReport({ householdId }: { householdId: string }) {
-  const [currency, setCurrency] = useState("CAD");
-  const [days, setDays] = useState(30);
-  const accounts = useData(useCallback(() => api.listAccounts(householdId), [householdId]));
-  const currencies = flowCurrencies(accounts.data ?? []);
-  if (!currencies.includes(currency)) currencies.push(currency);
-  const report = useData(useCallback(async () => {
-    const data = await api.getSankey(householdId, days, currency);
-    return { data, chart: layoutFor(data) };
-  }, [householdId, days, currency]), `${householdId}/${days}/${currency}`);
-
-  return (
-    <>
-      <View style={ui.between}>
-        <View style={styles.options}>
-          {[7, 30, 90].map((n) => (
-            <Option key={n} label={`${n}d`} description={`Last ${n} days`}
-              selected={days === n} onPress={() => setDays(n)} />
-          ))}
-        </View>
-        <View style={styles.options}>
-          {currencies.map((code) => (
-            <Option key={code} label={code} selected={currency === code} onPress={() => setCurrency(code)} />
-          ))}
-        </View>
-      </View>
-      <Notice message={accounts.error && "Other account currencies couldn’t load."} retry={accounts.refresh} />
-      <Notice message={report.error && (report.data ? `Earlier data shown. ${report.error}` : report.error)}
-        retry={report.refresh} />
-      {report.busy && (
-        <View style={ui.row}>
-          <ActivityIndicator color={colors.text} />
-          <Text accessibilityLiveRegion="polite" style={ui.detail}>Loading cash flow…</Text>
-        </View>
-      )}
-      {report.data && (report.data.chart.left.length ? (
-        <Flow key={`${days}/${currency}`} {...report.data} />
-      ) : (
-        <View style={ui.form}>
-          <Text style={ui.title}>No {currency} cash flow in the last {days} days</Text>
-          <Text style={ui.detail}>Try a longer period or a different currency.</Text>
-        </View>
-      ))}
-      <View>
-        <Text style={ui.caption}>Cash flow includes transfers and excludes SnapTrade activity. Each currency is shown separately.</Text>
-        {report.data && !report.error &&
-          <Link label="Refresh cash flow" disabled={report.busy} onPress={report.refresh} />}
-      </View>
-    </>
-  );
-}
-
-function Option({ label, description, selected, onPress }: {
-  label: string; description?: string; selected: boolean; onPress: () => void;
-}) {
-  return (
-    <Pressable accessibilityRole="button" accessibilityState={{ selected }} accessibilityLabel={description ?? label}
-      onPress={onPress} style={({ pressed }) => [ui.touch, styles.option, (selected || pressed) && { backgroundColor: colors.card }]}>
-      <Text style={[ui.detail, selected && { color: colors.text, fontWeight: "600" }]}>{label}</Text>
-    </Pressable>
-  );
-}
-
-function Flow({ data, chart }: { data: SankeyResponse; chart: Chart }) {
-  const { currency, days, net } = data;
+export function CashFlowReport({ data, period }: { data: SankeyResponse; period: string }) {
+  const chart = layoutFor(data);
+  const { currency, net } = data;
   const tone = net < 0 ? colors.danger : net > 0 ? colors.positive : colors.text;
   return (
     <>
       <View style={ui.form}>
         <View accessible accessibilityLiveRegion="polite" style={{ gap: 4 }}>
-          <Text style={ui.detail}>Net cash flow · Last {days} days</Text>
+          <Text style={ui.detail}>Net cash flow · {period}</Text>
           <Text style={[ui.mast, styles.net, { color: tone }]}>{net > 0 ? "+" : ""}{money(net, currency)}</Text>
         </View>
         <View style={ui.between}>
@@ -208,8 +144,6 @@ function Breakdown({ title, data, bands }: { title: string; data: SankeyResponse
 }
 
 const styles = StyleSheet.create({
-  options: { flexDirection: "row", flexWrap: "wrap", borderRadius: 24, padding: 2, backgroundColor: colors.border, maxWidth: "100%" },
-  option: { borderRadius: 22, paddingHorizontal: 8 },
   net: { fontVariant: ["tabular-nums"], fontSize: 29 },
   diagram: { flexDirection: "row", gap: 6, alignItems: "center", paddingVertical: 14 },
   label: { position: "absolute", left: 0, right: 0, height: 28, justifyContent: "center" },

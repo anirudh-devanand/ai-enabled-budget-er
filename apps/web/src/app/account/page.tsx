@@ -1,5 +1,6 @@
 "use client";
 
+import { AIOption } from "@/components/AIOption";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { motion, useReducedMotion } from "motion/react";
@@ -368,6 +369,7 @@ export default function AccountPage() {
         </div>
       </section>
 
+      <AIOption/>
       <div className="account-grid">
         <section className="account-panel">
           <h3>Profile</h3>
@@ -552,7 +554,7 @@ export default function AccountPage() {
               type="button"
               className="btn btn-ghost"
               disabled={c.provider === "csv" || syncingId === c.id}
-              title={c.provider === "csv" ? "CSV imports can’t re-sync" : "Refresh accounts"}
+              title={c.provider === "csv" ? "Uploaded documents can’t re-sync" : "Refresh accounts"}
               onClick={() => syncBank(c.id)}
             >
               {syncingId === c.id ? "Syncing…" : "Sync"}
@@ -562,7 +564,7 @@ export default function AccountPage() {
         {connections.length === 0 && (
           <div style={{ padding: 28 }}>
             <p className="muted" style={{ marginTop: 0 }}>
-              No banks linked yet. Connect with Plaid or import a CSV for Neo.
+              No banks linked yet. Connect a bank or upload a PDF or CSV statement.
             </p>
             {householdId && (
               <Link href={`/connect?household=${householdId}`} className="btn btn-primary">

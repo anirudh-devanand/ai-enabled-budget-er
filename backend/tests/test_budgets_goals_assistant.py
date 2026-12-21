@@ -205,12 +205,14 @@ async def test_assistant_llm_failure_falls_back(client, register_payload, monkey
     from app.assistant import service as assistant_service
 
     class BoomLlm:
-        async def complete(self, messages, tools=None, temperature=0.2):
+        async def advice(self, signal):
             raise RuntimeError("anthropic 401 invalid x-api-key")
 
     monkeypatch.setattr(assistant_service, "get_llm_client", lambda: BoomLlm())
 
     headers, household_id = await _setup(client, register_payload)
+    enabled = await client.patch("/v1/assistant/settings", headers=headers, json={"enabled": True})
+    assert enabled.json()["enabled"]
     convo = await client.post(
         "/v1/assistant/conversations",
         json={"household_id": household_id},

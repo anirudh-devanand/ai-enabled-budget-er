@@ -1,100 +1,90 @@
-"""Backend tools the assistant may call. Auth scope is enforced by the caller.
-
-LLM-facing payloads are allowlisted via assistant.privacy (no UUIDs / masks).
-"""
+"""Local household reporting tools. Their outputs stay on the Woney server."""
 
 from __future__ import annotations
 
 import json
 import re
 import uuid
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assistant.privacy import sanitize_tool_payload
 from app.budgets import service as budget_service
-from app.enrichment.models import Category
+from app.connections.models import Account, BankConnection, Transaction
+from app.connections.reporting import cash_scope
+from app.enrichment.models import Category, Merchant, TransactionEnrichment
 from app.metrics import service as metrics_service
 from app.planner import service as planner_service
 from app.planner.engine import simulate_scenario
 
 
-_CURRENCY = {"type": "string", "pattern": "^[A-Z]{3}$", "default": "CAD"}
-
-TOOL_SPECS: list[dict[str, Any]] = [
-    {
-        "name": "get_net_worth",
-        "description": "Get current net worth totals separately for each currency, with account balances",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "get_spending_summary",
-        "description": "Spending totals by category for recent days",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "days": {"type": "integer", "default": 30, "minimum": 1, "maximum": 365},
-                "currency": _CURRENCY,
-            },
-        },
-    },
-    {
-        "name": "get_budget_status",
-        "description": "Latest budget category targets vs actuals for the current month",
-        "parameters": {"type": "object", "properties": {"currency": _CURRENCY}},
-    },
-    {
-        "name": "get_goal_progress",
-        "description": "List goals and latest plan summaries",
-        "parameters": {"type": "object", "properties": {}},
-    },
-    {
-        "name": "simulate_scenario",
-        "description": "See impact of income/expense changes on monthly surplus",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "currency": _CURRENCY,
-                "income_delta": {"type": "number"},
-                "expense_delta": {"type": "number"},
-            },
-        },
-    },
-]
-
-
-def _llm_json(tool_name: str, data: Any) -> str:
+def _local_json(tool_name: str, data: Any) -> str:
     return json.dumps(sanitize_tool_payload(tool_name, data), default=str)
 
 
 async def run_tool(
     db: AsyncSession, household_id: uuid.UUID, name: str, arguments: dict[str, Any]
 ) -> str:
-    """Return LLM-safe JSON for the named tool."""
+    """Return local JSON for the named tool."""
     currency = str(arguments.get("currency", "CAD")).upper()
     if not re.fullmatch(r"[A-Z]{3}", currency):
         raise ValueError("Use a three-letter currency code")
     if name == "get_net_worth":
-        return _llm_json(name, await metrics_service.net_worth(db, household_id))
-    if name == "get_spending_summary":
+        return _local_json(name, await metrics_service.net_worth(db, household_id))
+    if name in {"get_cash_summary", "get_spending_summary"}:
         days = int(arguments.get("days", 30))
-        if not 1 <= days <= 365:
-            raise ValueError("Use between 1 and 365 days")
-        rows = await metrics_service.spending_by_category(db, household_id, days, currency=currency)
-        return _llm_json(name, rows)
+        if not 1 <= days <= 366:
+            raise ValueError("Use between 1 and 366 days")
+        end = arguments.get("end", date.today())
+        start = end - timedelta(days=days - 1)
+        scope = cash_scope(household_id, currency, start)
+        base = (
+            select(Transaction)
+            .join(Account, Account.id == Transaction.account_id)
+            .join(BankConnection, BankConnection.id == Account.connection_id)
+            .where(scope, Transaction.date <= end)
+        )
+        if name == "get_cash_summary":
+            income, spending = (await db.execute(base.with_only_columns(
+                func.sum(Transaction.amount).filter(Transaction.amount > 0),
+                func.sum(Transaction.amount).filter(Transaction.amount < 0),
+            ))).one()
+            return json.dumps({"income": str(income or 0), "spending": str(abs(spending or 0))})
+        by_merchant = arguments.get("by_merchant", False)
+        group = Merchant if by_merchant else Category
+        key = TransactionEnrichment.merchant_id if by_merchant else TransactionEnrichment.category_id
+        amounts = func.sum(Transaction.amount)
+        rows = await db.execute(
+            base.outerjoin(TransactionEnrichment, Transaction.id == TransactionEnrichment.transaction_id)
+            .outerjoin(group, key == group.id)
+            .where(Transaction.amount < 0)
+            .with_only_columns(group.name, amounts)
+            .select_from(Transaction)
+            .group_by(group.name)
+            .order_by(amounts, group.name)
+        )
+        missing = "Unknown merchant" if by_merchant else "Uncategorized"
+        return _local_json(name, [
+            {"name": label or missing, "currency": currency, "amount": -amount}
+            for label, amount in rows
+        ])
     if name == "get_budget_status":
         budgets = await budget_service.list_budgets(db, household_id)
         budget = next((b for b in reversed(budgets) if b.currency == currency), None)
         if budget is None:
-            return _llm_json(name, {"currency": currency, "categories": []})
+            return _local_json(name, {"currency": currency, "categories": []})
         status = await budget_service.budget_status(db, budget)
         cat_ids = [row["category_id"] for row in status]
         names: dict[uuid.UUID, str] = {}
         if cat_ids:
-            result = await db.execute(select(Category).where(Category.id.in_(cat_ids)))
+            result = await db.execute(select(Category).where(
+                Category.id.in_(cat_ids),
+                Category.household_id.is_(None) | (Category.household_id == household_id),
+            ))
             names = {c.id: c.name for c in result.scalars()}
         safe_cats = [
             {
@@ -105,7 +95,7 @@ async def run_tool(
             }
             for row in status
         ]
-        return _llm_json(name, {"currency": currency, "categories": safe_cats})
+        return _local_json(name, {"currency": currency, "categories": safe_cats})
     if name == "get_goal_progress":
         goals = await planner_service.list_goals(db, household_id)
         out = []
@@ -121,7 +111,7 @@ async def run_tool(
                     "plan_summary": plan.summary if plan else None,
                 }
             )
-        return _llm_json(name, out)
+        return _local_json(name, out)
     if name == "simulate_scenario":
         surplus = await planner_service.monthly_surplus(db, household_id, currency=currency)
         new = simulate_scenario(
@@ -129,7 +119,7 @@ async def run_tool(
             Decimal(str(arguments.get("income_delta") or 0)),
             Decimal(str(arguments.get("expense_delta") or 0)),
         )
-        return _llm_json(
+        return _local_json(
             name, {"currency": currency, "current_surplus": surplus, "scenario_surplus": new}
         )
-    return _llm_json(name, {"error": f"Unknown tool {name}"})
+    return _local_json(name, {"error": f"Unknown tool {name}"})

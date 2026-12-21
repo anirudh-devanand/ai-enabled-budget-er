@@ -13,6 +13,8 @@ cryptography==44.0.0
 email-validator==2.2.0
 httpx==0.28.1
 python-multipart==0.0.20
+pypdf==7.4.2
+iso4217==1.16.20260101
 snaptrade-python-sdk==12.1.0
 pytest==8.3.4
 pytest-asyncio==0.25.0

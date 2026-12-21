@@ -1,4 +1,4 @@
-"""Mandatory privacy filters before any data leaves the API host for an LLM."""
+"""Local display and persistence filters. These payloads never go to a provider."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ import re
 from decimal import Decimal
 from typing import Any
 
-from app.core.config import get_settings
-from app.core.llm import LlmMessage, LlmToolCall
 from app.core.money import quantize_money
 
 # Stable replacement tokens
@@ -30,21 +28,15 @@ _RE_PASSWORD_LINE = re.compile(
     r"(?i)\b(password|passwd|secret|api[_-]?key)\s*[:=]\s*\S+"
 )
 
-_HISTORY_CAP = 12  # user+assistant turns each side of the pair → last 12 of each role stream
-
-
-def privacy_strict() -> bool:
-    mode = (get_settings().llm_privacy_mode or "strict").strip().lower()
-    return mode != "off"
-
 
 def redact_user_text(text: str) -> str:
-    """Scrub secrets / account-like digit runs from user chat before persist + LLM."""
+    """Scrub secrets / account-like digit runs from user chat before storage."""
     if not text:
         return text
-    if not privacy_strict():
-        return text
-    out = text
+    out = re.sub(
+        r"\b[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\b",
+        "[REDACTED_ID]", text,
+    )
     out = _RE_JWT.sub(_REDACTED_TOKEN, out)
     out = _RE_PLAID_ACCESS.sub(_REDACTED_TOKEN, out)
     out = _RE_API_KEY.sub(_REDACTED_SECRET, out)
@@ -73,7 +65,7 @@ def _balance(value: Any) -> str | None:
 
 
 def sanitize_tool_payload(name: str, data: Any) -> Any:
-    """Allowlist tool JSON for the LLM — drop UUIDs, masks, tokens."""
+    """Allowlist local reporting fields — drop UUIDs, masks, tokens."""
     if name == "get_net_worth":
         if not isinstance(data, dict):
             return {"total": None, "totals": {}, "currency": "CAD", "accounts": []}
@@ -105,7 +97,7 @@ def sanitize_tool_payload(name: str, data: Any) -> Any:
         rows = data if isinstance(data, list) else []
         return [
             {
-                "name": _scrub_string(str(r.get("name") or "Other")),
+                "name": redact_user_text(str(r.get("name") or "Other")),
                 "currency": r.get("currency") or "CAD",
                 "amount": str(quantize_money(Decimal(str(r.get("amount") or 0)))),
             }
@@ -121,7 +113,7 @@ def sanitize_tool_payload(name: str, data: Any) -> Any:
             "currency": data.get("currency") or "CAD",
             "categories": [
                 {
-                    "name": _scrub_string(str(c.get("name") or "Category")),
+                    "name": redact_user_text(str(c.get("name") or "Category")),
                     "target": str(quantize_money(Decimal(str(c.get("target") or 0)))),
                     "spent": str(
                         quantize_money(
@@ -148,7 +140,7 @@ def sanitize_tool_payload(name: str, data: Any) -> Any:
                 summary = redact_user_text(summary)
             out.append(
                 {
-                    "name": _scrub_string(str(g.get("name") or "Goal")),
+                    "name": redact_user_text(str(g.get("name") or "Goal")),
                     "currency": g.get("currency") or "CAD",
                     "type": str(g.get("type") or "save"),
                     "target": str(quantize_money(Decimal(str(g.get("target") or 0)))),
@@ -182,60 +174,3 @@ def sanitize_tool_result_json(name: str, raw_json: str) -> str:
         return json.dumps({"error": "invalid_tool_payload"})
     safe = sanitize_tool_payload(name, data)
     return json.dumps(safe, default=str)
-
-
-def _looks_like_uuid(value: str) -> bool:
-    return bool(
-        re.fullmatch(
-            r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
-            value,
-        )
-    )
-
-
-def _scrub_string(value: str) -> str:
-    text = redact_user_text(value)
-    # Defense in depth: never ship bare UUIDs in LLM strings
-    if privacy_strict():
-        text = re.sub(
-            r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
-            "[REDACTED_ID]",
-            text,
-        )
-    return text
-
-
-def sanitize_for_llm(messages: list[LlmMessage]) -> list[LlmMessage]:
-    """Apply the same privacy filter to text and echoed tool arguments."""
-    out = []
-    for m in messages:
-        calls = [
-            LlmToolCall(
-                id=call.id,
-                name=call.name,
-                arguments=json.loads(_scrub_string(json.dumps(call.arguments, allow_nan=False))),
-            )
-            for call in m.tool_calls
-        ]
-        out.append(LlmMessage(
-            role=m.role, content=_scrub_string(m.content or ""),
-            tool_call_id=m.tool_call_id, name=m.name, tool_calls=calls,
-        ))
-    return out
-
-
-def cap_history(messages: list[LlmMessage], max_turns: int = _HISTORY_CAP) -> list[LlmMessage]:
-    """Keep system prompt + last N user/assistant messages (no tool rows from DB)."""
-    system = [m for m in messages if m.role == "system"]
-    rest = [m for m in messages if m.role in ("user", "assistant")]
-    if len(rest) > max_turns:
-        rest = rest[-max_turns:]
-    if rest and rest[0].role == "assistant":
-        rest = rest[1:]  # A truncated transcript must still begin with a user turn.
-    return [*system, *rest]
-
-
-PRIVACY_SYSTEM_ADDENDUM = (
-    " Privacy: tool and chat data are privacy-filtered. Never ask for full bank "
-    "account numbers, SIN, passwords, or API keys. Use aggregates and display names only."
-)

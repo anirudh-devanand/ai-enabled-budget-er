@@ -2,7 +2,7 @@ import uuid
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import case, func, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connections.models import Account, BankConnection, Transaction
@@ -176,16 +176,15 @@ async def sankey_flow(
 ) -> dict:
     """Balance gross inflows and outflows through a single cash-flow node."""
     start = date.today() - timedelta(days=days - 1)
-    # Only public category labels may leave this endpoint. Include unresolved
-    # transactions and those still waiting for enrichment in the same snapshot.
+    # Keep the ownership check in the outer join so an unrecognized category
+    # still contributes to totals without exposing a different household's labels.
     labels = dict(DEFAULT_CATEGORIES)
-    category = case(
-        (Category.slug.in_(labels.keys()), Category.slug), else_="uncategorized"
-    ).label("flow_category")
-    labels["uncategorized"] = "Uncategorized"
+    visible = (Category.household_id == household_id) | (
+        Category.household_id.is_(None) & Category.slug.in_(labels.keys())
+    )
     rows = await db.execute(
         select(
-            category,
+            Category.slug, Category.name, Category.household_id,
             func.sum(Transaction.amount).filter(Transaction.amount > 0),
             func.sum(Transaction.amount).filter(Transaction.amount < 0),
         )
@@ -193,20 +192,26 @@ async def sankey_flow(
         .join(Account, Account.id == Transaction.account_id)
         .join(BankConnection, BankConnection.id == Account.connection_id)
         .outerjoin(TransactionEnrichment, TransactionEnrichment.transaction_id == Transaction.id)
-        .outerjoin(Category, Category.id == TransactionEnrichment.category_id)
+        .outerjoin(Category, (Category.id == TransactionEnrichment.category_id) & visible)
         .where(cash_scope(household_id, currency, start))
-        .group_by("flow_category")
+        .group_by(Category.slug, Category.name, Category.household_id)
+        .order_by(Category.name, Category.slug)
     )
     incoming = []
     outgoing = []
-    for slug, income, expense in rows:
+    for index, (slug, name, owner, income, expense) in enumerate(rows):
+        if owner is not None:
+            # Only the display name belongs in the graph, not a private slug or database ID.
+            key, label = f"custom-{index}", name
+        else:
+            key, label = slug or "uncategorized", labels.get(slug, "Uncategorized")
         if income:
             incoming.append({
-                "id": f"in:{slug}", "label": labels[slug], "kind": "income", "value": income,
+                "id": f"in:{key}", "label": label, "kind": "income", "value": income,
             })
         if expense:
             outgoing.append({
-                "id": f"cat:{slug}", "label": labels[slug], "kind": "spending", "value": -expense,
+                "id": f"cat:{key}", "label": label, "kind": "spending", "value": -expense,
             })
 
     income_total = sum((node["value"] for node in incoming), Decimal(0))

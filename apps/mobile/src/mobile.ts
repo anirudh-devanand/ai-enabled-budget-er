@@ -1,13 +1,39 @@
+import type { WoneyClient } from "@woney/api-client";
+
 /** Accept either a site origin or an older /connect setting, never a login or callback URL. */
 export function webOrigin(value?: string) {
   return (value?.trim() || "https://woneyai.vercel.app").replace(/\/+$/, "").replace(/\/connect$/, "");
 }
 
-export type ConnectTab = "plaid" | "brokerages" | "csv";
+export type ConnectTab = "plaid" | "flinks" | "brokerages" | "csv";
+
+export function allowCloudAI(settings?: { enabled: boolean; available: boolean }, busy = false, error?: string) {
+  return !!(settings?.enabled && settings.available && !busy && !error);
+}
+
+export function initialRowSelection(rows: { id: string; duplicate: boolean; already_imported: boolean }[]) {
+  return rows.filter((row) => !row.duplicate && !row.already_imported).map((row) => row.id);
+}
+
+export function statementType(name: string, size?: number) {
+  if (size != null && (size <= 0 || size > 5_000_000)) return null;
+  if (/\.pdf$/i.test(name)) return "application/pdf";
+  if (/\.csv$/i.test(name)) return "text/csv";
+  return null;
+}
 
 /** Use provider metadata, never the customer's account nickname, to classify a balance. */
 export function isInvestment(account: { provider?: string; type: string }) {
   return account.provider === "snaptrade" || /^(investment|brokerage|securities)$/i.test(account.type);
+}
+
+/** A transaction may only appear in a cash report after its account is classified. */
+export async function cashReportRows(client: Pick<WoneyClient, "listAccounts" | "listAllTransactions">, householdId: string) {
+  const [accounts, transactions] = await Promise.all([
+    client.listAccounts(householdId, true), client.listAllTransactions(householdId),
+  ]);
+  const cash = new Set(accounts.filter((account) => !isInvestment(account)).map((account) => account.id));
+  return transactions.filter((row) => cash.has(row.account_id));
 }
 
 export function flowCurrencies(accounts: { currency: string; hidden?: boolean; type: string; provider?: string }[]) {

@@ -1,6 +1,7 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import { balanceGroups, type AccountResponse, type HouseholdResponse } from "@woney/api-client";
+import { balanceGroups, defaultView, matchesLabel, type AccountResponse, type HouseholdResponse } from "@woney/api-client";
+import { ViewControls } from "../components/ViewControls";
 import { api } from "../api";
 import { Action, GoalLine, Icon, Link, Masked, Page, TransactionLine, ui } from "../components/Ledger";
 import { isInvestment, outdated, syncedAt } from "../mobile";
@@ -116,12 +117,12 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
           {selected && <Link label="Show all" onPress={() => setFilter(null)} />}
         </View>
         {accounts.length ? (
-          (selected?.accounts ?? accounts).map((account) => (
-            <AccountTile key={account.id} account={account} hidden={hidden} />
-          ))
+          <Positions scope="accounts" hidden={hidden} items={selected?.accounts ?? accounts}
+            terms={(a) => [a.display_name, a.nickname, a.name, a.type, a.institution_name, a.currency]}
+            amount={(a) => a.balance} render={(account) => <AccountTile account={account} hidden={hidden} />} />
         ) : (
           <View style={{ gap: 15, marginTop: 8 }}>
-            <Text style={ui.detail}>Link a bank or brokerage, or import transactions from a CSV statement.</Text>
+            <Text style={ui.detail}>Link a bank or brokerage, or preview a PDF or CSV statement.</Text>
             <Action label="Connect an account" onPress={onOpenConnect} />
           </View>
         )}
@@ -153,19 +154,60 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
         <View style={{ gap: 8 }}>
           <Text accessibilityRole="header" style={ui.heading}>Holdings</Text>
           {holdings?.length ? (
-            <View style={ui.paper}>
-              {holdings.map((h) => (
-                <View key={h.id} accessible style={ui.entry}>
+              <Positions scope="holdings" hidden={hidden} items={holdings}
+                terms={(h) => [h.symbol, h.name, accounts.find((a) => a.id === h.account_id)?.name, h.currency]}
+                amount={(h) => h.market_value} render={(h) => (
+                  <View accessible style={ui.form}>
                   <View style={ui.between}><Text style={ui.title}>{h.symbol}</Text>
                     {hidden ? <Masked /> : <Text style={ui.amount}>{money(h.market_value, h.currency)}</Text>}</View>
                   <Text style={ui.caption}>{!hidden && `${h.quantity} units in `}{accounts.find((a) => a.id === h.account_id)?.name}</Text>
                 </View>
-              ))}
-            </View>
+                )} />
           ) : <Text style={ui.detail}>{holdings ? "No positions reported." : "Holdings couldn’t load. Pull down to try again."}</Text>}
         </View>
       )}
     </Page>
+  );
+}
+
+function Positions<T extends { id: string; currency: string }>({ scope, hidden, items, terms, amount, render }: {
+  scope: "accounts" | "holdings"; hidden: boolean; items: T[];
+  terms: (item: T) => (string | null | undefined)[]; amount: (item: T) => string | null;
+  render: (item: T) => ReactNode;
+}) {
+  const initial = { ...defaultView("", 0), chart: "list" as const };
+  const [view, setView] = useState<ReturnType<typeof defaultView>>(initial);
+  const rows = items.map((item) => ({
+    item, value: hidden || item.currency === "XXX" || amount(item) == null ? null : Number(amount(item)),
+    labels: terms(item).filter((s): s is string => !!s),
+  }));
+  const matches = rows.filter(({ item, labels }) => (!view.currency || view.currency === item.currency) &&
+    matchesLabel(labels.join(" "), view.query) && (!view.exclude || !matchesLabel(labels.join(" "), view.exclude)));
+  const byAmount = !hidden && view.sort === "largest";
+  matches.sort((a, b) => byAmount ?
+    a.item.currency.localeCompare(b.item.currency) || (b.value ?? -Infinity) - (a.value ?? -Infinity)
+    : a.labels[0].localeCompare(b.labels[0]));
+  const max = new Map<string, number>();
+  for (const { item, value } of matches) {
+    max.set(item.currency, Math.max(Math.abs(value ?? 0), max.get(item.currency) ?? 0));
+  }
+  return (
+    <>
+      <ViewControls scope={scope} value={view} reset={initial} onChange={setView}
+        labels={rows.flatMap((r) => r.labels)} currencies={["", ...new Set(items.map((a) => a.currency))]} />
+      {!matches.length && <Text style={ui.detail}>No matching {scope}. Reset the filters to see all.</Text>}
+      {view.chart === "bar" && !hidden && <Text style={ui.caption}>Bars show size relative to the largest amount in each currency.</Text>}
+      {matches.map(({ item, value }) => (
+        <View key={item.id}>
+          {render(item)}
+          {view.chart === "bar" && value != null && Number.isFinite(value) &&
+            <View style={[ui.track, { marginHorizontal: 15 }]}>
+              <View style={{ height: 6, width: `${Math.abs(value) / (max.get(item.currency) || 1) * 100}%`,
+                backgroundColor: value < 0 ? colors.danger : colors.positive }} />
+            </View>}
+        </View>
+      ))}
+    </>
   );
 }
 

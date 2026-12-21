@@ -24,7 +24,7 @@ const securityHeaders = [
       "img-src 'self' data: blob: https:",
       "font-src 'self' data:",
       `connect-src 'self' ${apiOrigin} https://cdn.plaid.com https://production.plaid.com https://sandbox.plaid.com https://*.plaid.com`,
-      "frame-src 'self' https://cdn.plaid.com https://*.plaid.com",
+      "frame-src 'self' https://*.private.fin.ag https://cdn.plaid.com https://*.plaid.com",
       "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",

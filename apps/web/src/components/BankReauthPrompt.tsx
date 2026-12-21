@@ -54,7 +54,7 @@ export function BankReauthPrompt({ targets }: { targets: BankReauthTarget[] }) {
                 className="btn btn-primary"
                 onClick={() => dismissBankReauth()}
               >
-                Reconnect with Plaid
+                Reconnect with {primary.code === "FLINKS_LOGIN_REQUIRED" ? "Flinks" : "Plaid"}
               </Link>
             </div>
             {targets.length > 1 && (

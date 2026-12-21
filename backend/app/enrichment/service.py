@@ -1,12 +1,11 @@
 import json
 import uuid
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connections.models import Account, BankConnection, Transaction
 from app.core.config import get_settings
-from app.core.llm import LlmClient, get_llm_client, propose_merchant_category
 from app.enrichment.embeddings import cosine_similarity, embed_text, token_overlap, tokens
 from app.enrichment.models import (
     Category,
@@ -19,8 +18,16 @@ from app.enrichment.normalize import normalize_descriptor
 from app.enrichment.rules import DEFAULT_CATEGORIES, match_global_rule
 
 
+async def category_for_household(
+    db: AsyncSession, household_id: uuid.UUID, category_id: uuid.UUID
+) -> Category | None:
+    category = await db.get(Category, category_id)
+    return category if category and category.household_id in (None, household_id) else None
+
+
 async def ensure_default_categories(db: AsyncSession) -> dict[str, Category]:
-    existing = {c.slug: c for c in (await db.execute(select(Category))).scalars()}
+    rows = await db.scalars(select(Category).where(Category.household_id.is_(None)))
+    existing = {c.slug: c for c in rows}
     created = False
     for slug, name in DEFAULT_CATEGORIES:
         if slug not in existing:
@@ -57,7 +64,7 @@ async def index_descriptor(
     normalized: str,
     merchant_id: uuid.UUID | None,
     category_id: uuid.UUID,
-    household_id: uuid.UUID | None,
+    household_id: uuid.UUID,
 ) -> None:
     """Upsert an embedding so future similar descriptors can match."""
     result = await db.execute(
@@ -91,12 +98,7 @@ async def _match_embedding(
     """Nearest resolved descriptor by token overlap (primary) and cosine (tie-break)."""
     query_vec = embed_text(normalized)
     result = await db.execute(
-        select(DescriptorEmbedding).where(
-            or_(
-                DescriptorEmbedding.household_id == household_id,
-                DescriptorEmbedding.household_id.is_(None),
-            )
-        )
+        select(DescriptorEmbedding).where(DescriptorEmbedding.household_id == household_id)
     )
     best: DescriptorEmbedding | None = None
     best_score = 0.0
@@ -129,14 +131,14 @@ async def enrich_transactions(
     db: AsyncSession,
     household_id: uuid.UUID,
     transactions: list[Transaction],
-    llm: LlmClient | None = None,
+    *,
+    allow_descriptor_index: bool = True,
 ) -> None:
-    """Cascade: user rules -> global rules -> embedding -> LLM -> unresolved."""
+    """Household rules, public rules and local similarity only. Never send a statement to AI."""
     if not transactions:
         return
     categories = await ensure_default_categories(db)
     user_rules = await _household_rules(db, household_id)
-    llm = llm if llm is not None else get_llm_client()
     settings = get_settings()
 
     existing_ids = {
@@ -195,7 +197,8 @@ async def enrich_transactions(
                     needs_review=False,
                 )
             )
-            await index_descriptor(db, normalized, merchant_id, category_id, None)
+            if allow_descriptor_index and len(normalized) <= 200:
+                await index_descriptor(db, normalized, merchant_id, category_id, household_id)
             continue
 
         emb = await _match_embedding(db, household_id, normalized)
@@ -209,33 +212,6 @@ async def enrich_transactions(
                     confidence=settings.embedding_match_threshold,
                     needs_review=False,
                 )
-            )
-            continue
-
-        proposal = await propose_merchant_category(
-            llm,
-            plain_description,
-            str(txn.amount),
-            list(categories.keys()),
-        )
-        if (
-            proposal is not None
-            and proposal.confidence >= settings.llm_enrichment_min_confidence
-        ):
-            merchant = await merchant_for(proposal.merchant_name)
-            category_id = categories[proposal.category_slug].id
-            db.add(
-                TransactionEnrichment(
-                    transaction_id=txn.id,
-                    merchant_id=merchant.id,
-                    category_id=category_id,
-                    stage="llm",
-                    confidence=proposal.confidence,
-                    needs_review=False,
-                )
-            )
-            await index_descriptor(
-                db, normalized, merchant.id, category_id, household_id
             )
             continue
 
@@ -277,6 +253,10 @@ async def correct_transaction(
     enrichment.confidence = 1.0
     enrichment.needs_review = False
 
+    # Avoid matching missing descriptors or truncating two distinct long patterns.
+    if normalized == "UNKNOWN" or len(normalized) > 200:
+        await db.commit()
+        return enrichment, 0
     rule = (
         await db.execute(
             select(CategoryRule).where(

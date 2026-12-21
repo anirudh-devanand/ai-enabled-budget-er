@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
 from app.core.money import format_money
+from app.enrichment.normalize import normalize_descriptor
+from app.enrichment.rules import match_global_rule
 
 _CATEGORIES = {
     "dining": ("dining", "takeout", "coffee", "food", "restaurant"),
@@ -21,6 +23,8 @@ _CATEGORIES = {
     "housing": ("housing", "rent", "mortgage"),
     "health": ("health", "pharmacy"),
     "entertainment": ("entertainment", "cinema"),
+    "fees": ("fee", "charge"),
+    "uncategorized": ("uncategorized", "unassigned"),
 }
 
 
@@ -37,6 +41,12 @@ def _intent(question: str) -> str:
         return "budget"
     if re.search(r"\b(goals?|targets?|on track)\b", question):
         return "goals"
+    if re.search(r"\b(merchants?|vendors?|stores?|(?:spent|spend|spending|paid).*?\bat\b)\b", question):
+        return "merchants"
+    if re.search(r"\b(cash ?flow|income|paychecks?|paycheques?|earn(?:ed|ings)?|surplus|deficit|saved|left over)\b", question):
+        return "cash_flow"
+    if re.search(r"\b(balance|balances|net worth)\b", question) and re.search(r"\bspen[dt]", question):
+        return "overview"
     for label, words in _CATEGORIES.items():
         if any(re.search(r"\b" + word, question) for word in words):
             return label
@@ -52,30 +62,60 @@ def _intent(question: str) -> str:
 def offline_request(question: str, previous: str = "") -> tuple[str, dict, list[str]]:
     q = question.strip().lower()
     intent = _intent(q)
+    subject = q
     if previous and re.match(r"^(what about|how about|and|in |same |now |instead)", q):
         if intent == "help":
-            intent = _intent(previous.lower())
+            subject = previous.lower()
+            intent = _intent(subject)
         q = f"{q} {previous.lower()}"
+    merchant = None
+    if intent in _CATEGORIES or intent in {"spending", "merchants", "help"}:
+        rule = match_global_rule(normalize_descriptor(subject))
+        if rule and rule.merchant:
+            merchant = rule.merchant
+            intent = "merchants"
     currency = re.search(r"\b(cad|usd|eur|gbp|jpy|inr|cny|aud|nzd|chf|hkd)\b", q)
-    period = re.search(r"\b(this month|today|(?:last|past) (?:week|(\d{1,3}) days?))\b", q)
+    period = re.search(
+        r"\b(?:today|yesterday|this (?:month|week|year)|last (?:month|week|year)|"
+        r"(?:last|past) (?:week|month|(?P<days>\d{1,3}) days?))\b", q,
+    )
+    end = date.today()
+    label = period[0] if period else ""
     days = 30
-    if period:
-        days = (
-            date.today().day if period[0] == "this month" else 1 if period[0] == "today"
-            else int(period[2] or 7)
-        )
+    if label in ("today", "yesterday"):
+        days = 1
+        if label == "yesterday":
+            end -= timedelta(days=1)
+    elif label in ("this month", "last month"):
+        if label == "last month":
+            end = end.replace(day=1) - timedelta(days=1)
+        days = end.day
+    elif label in ("this week", "last week"):
+        if label == "last week":
+            end -= timedelta(days=end.weekday() + 1)
+        days = end.weekday() + 1
+    elif label in ("this year", "last year"):
+        if label == "last year":
+            end = end.replace(month=1, day=1) - timedelta(days=1)
+        days = end.timetuple().tm_yday
+    elif period:
+        days = min(365, max(1, int(period["days"] or (7 if label == "past week" else 30))))
+        label = ""
     arguments = {
         "currency": currency[0].upper() if currency else "CAD",
-        "days": max(1, min(days, 365)),
+        "days": days, "end": end, "period": label,
+        "by_merchant": intent == "merchants",
+        "question": subject, "merchant": merchant,
     }
-    if intent in _CATEGORIES or intent == "spending":
+    if intent in _CATEGORIES or intent in {"spending", "merchants"}:
         tools = ["get_spending_summary"]
     else:
         tools = {
             "budget": ["get_budget_status"],
             "goals": ["get_goal_progress"],
+            "cash_flow": ["get_cash_summary"],
             "net_worth": ["get_net_worth"],
-            "overview": ["get_net_worth", "get_spending_summary"],
+            "overview": ["get_net_worth", "get_cash_summary", "get_spending_summary"],
         }.get(intent, [])
     return intent, arguments, tools
 
@@ -110,10 +150,10 @@ def _balances(net: dict, details: bool) -> list[str]:
 def format_offline_reply(intent: str, args: dict, results: dict[str, str]) -> str:
     data = {name: json.loads(raw) for name, raw in results.items()}
     currency, days = args["currency"], args["days"]
-    period = f"the last {days} days" if days > 1 else "today"
+    period = args.get("period") or (f"the last {days} days" if days > 1 else "today")
     if intent == "help":
         return (
-            "I can check balances, spending by category, this month’s budget and goal progress. "
+            "I can check balances, income, cash flow, spending by merchant or category, this month’s budget and goal progress. "
             "Try “How much did I spend on groceries in the last 7 days?”"
         )
 
@@ -143,6 +183,23 @@ def format_offline_reply(intent: str, args: dict, results: dict[str, str]) -> st
     lines: list[str] = []
     if "get_net_worth" in data:
         lines = _balances(data["get_net_worth"], intent == "net_worth")
+    if "get_cash_summary" in data:
+        income = Decimal(data["get_cash_summary"]["income"])
+        expenses = Decimal(data["get_cash_summary"]["spending"])
+        if lines:
+            lines.append("")
+        if not income and not expenses:
+            lines.append(f"No cash flow recorded in {currency} for {period}.")
+        else:
+            net = income - expenses
+            lines.extend([
+                f"Cash flow for {period}",
+                f"Income   {_money(income, currency)}",
+                f"Spending   {_money(expenses, currency)}",
+                f"Net   {_money(net, currency)}",
+            ])
+            if income:
+                lines.append(f"Net cash flow was {net / income:.1%} of income.")
     if "get_spending_summary" in data:
         rows = [r for r in data["get_spending_summary"] if r["currency"] == currency]
         if intent in _CATEGORIES:
@@ -150,15 +207,30 @@ def format_offline_reply(intent: str, args: dict, results: dict[str, str]) -> st
                 r for r in rows
                 if any(word in r["name"].lower() for word in _CATEGORIES[intent])
             ]
-        label = intent if intent in _CATEGORIES else "categorized"
+        label = intent if intent in _CATEGORIES else ""
+        if intent in {"merchants", "spending"}:
+            # Use only locally matched names. A missing merchant must never yield all spending.
+            question = args.get("question", "")
+            match = args.get("merchant") or max(
+                (r["name"] for r in rows if re.search(
+                    r"(?<!\w)" + re.escape(r["name"].lower()) + r"(?!\w)", question
+                )), key=len, default=None,
+            )
+            if match:
+                rows = [r for r in rows if r["name"] == match]
+                label = match
+            elif intent == "merchants" and re.search(r"\bat\b", question):
+                return f"No matching merchant spending recorded in {currency} for {period}."
+        subject = f"{label} spending" if label else "spending"
         if lines:
             lines.append("")
         if not rows:
-            lines.append(f"No {label} spending recorded in {currency} for {period}.")
+            lines.append(f"No {subject} recorded in {currency} for {period}.")
         else:
             amount = sum(Decimal(row["amount"]) for row in rows)
-            lines.append(f"{label.capitalize()} spending for {period} was {_money(amount, currency)}.")
-            if intent not in _CATEGORIES:
+            heading = subject[0].upper() + subject[1:]
+            lines.append(f"{heading} for {period} was {_money(amount, currency)}.")
+            if not label:
                 for row in sorted(rows, key=lambda r: Decimal(r["amount"]), reverse=True)[:5]:
                     lines.append(f"{row['name']}   {_money(row['amount'], currency)}")
     return "\n".join(lines)

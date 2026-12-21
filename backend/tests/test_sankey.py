@@ -106,6 +106,20 @@ async def ledger(client, register_payload):
         add("1.10", currency="JPY")
         add("-1.10", currency="JPY")
         add("0", currency="AUD")
+        categories["pets"] = Category(
+            household_id=household_id, slug="private-slug", name="Pet care",
+        )
+        categories["other"] = Category(
+            household_id=other.id, slug="private-foreign", name="Private foreign category",
+        )
+        db.add_all([categories["pets"], categories["other"]])
+        await db.flush()
+        add("3.50", "pets", currency="NZD")
+        add("-12.80", "pets", currency="NZD")
+        add("-1.20", "pets", currency="NZD")
+        # Simulate an invalid cross-household reference without losing the cash amount.
+        add("-2.60", "other", currency="NZD")
+        add("-0.40", currency="NZD")
         await db.commit()
     return headers, str(household_id), str(other.id)
 
@@ -158,3 +172,17 @@ async def test_sankey_reconciles_to_period_summary(client, ledger):
             assert graph["nodes"] == graph["links"] == []
         else:
             assert_conserved(graph)
+
+async def test_sankey_custom_category_names_are_household_scoped(client, ledger):
+    headers, hid, other = ledger
+    params = {"household_id": hid, "currency": "NZD"}
+    result = await client.get("/v1/metrics/sankey", headers=headers, params=params)
+    assert result.status_code == 200
+    assert "private" not in result.text.lower() and hid not in result.text and other not in result.text
+    graph = result.json()
+    assert [(node["kind"], node["label"], node["value"]) for node in graph["nodes"]] == [
+        ("deficit", "Deficit", 13.50), ("income", "Pet care", 3.50),
+        ("hub", "Cash flow", 17), ("spending", "Pet care", 14),
+        ("spending", "Uncategorized", 3),
+    ]
+    assert_conserved(graph)

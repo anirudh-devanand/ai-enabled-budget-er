@@ -40,8 +40,8 @@ function sampleFlow(currency: string): SankeyResponse {
 }
 
 const questions = [
-  ["How do I add an account?", "Choose Link accounts from Home. Use Plaid for supported banks, SnapTrade for brokerages, or upload a CSV statement. Live connections and imports require multi-factor authentication."],
-  ["What if my bank isn’t supported?", "Choose CSV import and select your statement currency. Imported transactions appear in Activity and spending reports. A statement alone does not establish your current balance."],
+  ["How do I add an account?", "Choose Link accounts from Home. Use Plaid or Flinks for supported banks, SnapTrade for brokerages, or upload a PDF or CSV statement. Live connections and imports require multi-factor authentication."],
+  ["What if my bank isn’t supported?", "Choose Upload documents and select your statement currency. Imported transactions appear in Activity and spending reports. A statement alone does not establish your current balance."],
   ["Does Woney convert my US dollars?", "No. Canadian and US dollar balances are shown separately. Change the currency in Insights to review spending and income in that currency."],
   ["Can Woney trade or transfer money?", "Woney is for tracking and planning. Its brokerage connections are read-only. Recording a goal contribution only updates your progress in Woney."],
 ];
@@ -52,7 +52,7 @@ export function Landing() {
   const [nav, setNav] = useState(false);
   const [feature, setFeature] = useState(0);
   const features = [
-    ["Accounts", "Connect a bank or brokerage, or start with a CSV. See holdings and cash separately without losing sight of the total."],
+    ["Accounts", "Connect a bank or brokerage, or upload a statement. See holdings and cash separately without losing sight of the total."],
     ["Spending", "Filter transactions by merchant or category. Correct a category and apply the change to matching transactions."],
     ["Budgets", "Use your spending history to set category targets. See what you’ve spent and how much room is left."],
     ["Goals", "Pick a target and a deadline. See how much to save each month and track contributions along the way."],

@@ -14,6 +14,10 @@ def test_canadian_merchants_resolve():
         "PRESTO FARE TORONTO 887": ("PRESTO", "transport"),
         "NETFLIX.COM 866-579": ("Netflix", "subscriptions"),
         "AMZN Mktp CA*2H4LL0": ("Amazon", "shopping"),
+        "AMZNMktp CA": ("Amazon", "shopping"),
+        "UBER CANADA EATS": ("Uber Eats", "dining"),
+        "UBER *ONE": ("Uber One", "subscriptions"),
+        "SBUX 7723": ("Starbucks", "dining"),
         "SKIPTHEDISHES VANCOUVER": ("SkipTheDishes", "dining"),
     }
     for raw, (merchant, category) in cases.items():

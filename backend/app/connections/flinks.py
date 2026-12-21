@@ -7,13 +7,12 @@ for a requestId via /Authorize, then pull accounts and transactions with
 """
 
 import asyncio
-import logging
 from datetime import date
 from typing import Any
+from urllib.parse import quote, urlencode
 
 import httpx
 
-from app.core.config import get_settings
 from app.connections.provider import (
     ProviderAccount,
     ProviderError,
@@ -22,76 +21,103 @@ from app.connections.provider import (
     currency_code,
     decimal_or_none,
 )
-
-logger = logging.getLogger(__name__)
+from app.core.config import get_settings
 
 _POLL_INTERVAL_SECONDS = 5
-_POLL_MAX_ATTEMPTS = 60
 
 
 class FlinksProvider:
     def __init__(self) -> None:
         settings = get_settings()
-        self._base = f"{settings.flinks_base_url}/v3/{settings.flinks_customer_id}/BankingServices"
+        self._iframe = settings.flinks_connect_url
+        self._test = settings.flinks_mode == "test"
+        self._base = (
+            f"{settings.flinks_base_url.strip().rstrip('/')}/v3/"
+            f"{settings.flinks_customer_id.strip()}/BankingServices"
+        )
         self._auth_key = settings.flinks_auth_key
+        self._api_key = settings.flinks_api_key
         self._days = settings.flinks_days_of_transactions
 
-    def _headers(self) -> dict[str, str]:
-        headers = {"Content-Type": "application/json"}
-        if self._auth_key:
-            headers["flinks-auth-key"] = self._auth_key
-        return headers
+    async def _call(self, client: httpx.AsyncClient, path: str, *, token=None, body=None, poll=False):
+        if not self._iframe:
+            raise ProviderError("Flinks is unavailable. Import a statement instead.")
+        headers = {"Accept": "application/json", "Content-Type": "application/json"}
+        if token:
+            headers["flinks-auth-key"] = token
+        else:
+            headers["x-api-key"] = self._api_key
+        try:
+            response = await client.request("GET" if poll else "POST", self._base + path,
+                                            json=body, headers=headers)
+            data = response.json() if response.content else {}
+        except (httpx.HTTPError, ValueError):
+            raise ProviderError("Flinks could not be reached. Try again later.") from None
+        if not isinstance(data, dict):
+            raise ProviderError("Flinks returned an incomplete response.")
+        if data.get("FlinksCode") in {"INVALID_LOGIN", "MFA_REQUIRED", "QUESTION_REQUIRED"}:
+            raise ProviderError("Reconnect your bank with Flinks.", code="FLINKS_LOGIN_REQUIRED")
+        if response.status_code not in (200, 202, 203):
+            raise ProviderError("Flinks could not complete the request. Try connecting again.")
+        return response.status_code, data
+
+    async def _token(self, client):
+        _, payload = await self._call(client, "/GenerateAuthorizeToken", token=self._auth_key)
+        token = payload.get("Token")
+        if not token or not isinstance(token, str):
+            raise ProviderError("Flinks could not start a session. Please try again.")
+        return token
+
+    async def _authorize(self, client, login_id: str, *, reconnect=False):
+        body = {"LoginId": login_id, "MostRecentCached": not reconnect}
+        if reconnect:
+            body.update(Save=True, directRefresh=True)
+        status, payload = await self._call(
+            client, "/Authorize", token=await self._token(client), body=body,
+        )
+        request_id = payload.get("RequestId")
+        if status not in (200, 203) or not isinstance(request_id, str) or not request_id:
+            raise ProviderError("Flinks could not authorize this account.")
+        return status, request_id
+
+    async def portal(self, login_id: str | None = None) -> str | None:
+        async with httpx.AsyncClient(timeout=25) as client:
+            params = {"closeEnable": "true", "jsRedirect": "true"}
+            if self._test:
+                params["demo"] = "true"
+            if login_id:
+                status, request_id = await self._authorize(client, login_id, reconnect=True)
+                if status == 200:
+                    return None
+                params["requestId"] = request_id
+            params["authorizeToken"] = await self._token(client)
+            return f"{self._iframe}?{urlencode(params)}"
 
     async def fetch_snapshot(self, login_id: str) -> ProviderSnapshot:
-        async with httpx.AsyncClient(timeout=240) as client:
-            request_id = await self._authorize(client, login_id)
-            payload = await self._get_accounts_detail(client, request_id)
-        return _parse_snapshot(request_id, payload)
-
-    async def _authorize(self, client: httpx.AsyncClient, login_id: str) -> str:
-        resp = await client.post(
-            f"{self._base}/Authorize",
-            json={"LoginId": login_id, "MostRecentCached": True},
-            headers=self._headers(),
-        )
-        if resp.status_code not in (200, 203):
-            raise ProviderError(f"Flinks Authorize failed with status {resp.status_code}")
-        request_id = resp.json().get("RequestId")
-        if not request_id:
-            raise ProviderError("Flinks Authorize response missing RequestId")
-        return request_id
-
-    async def _get_accounts_detail(
-        self, client: httpx.AsyncClient, request_id: str
-    ) -> dict[str, Any]:
-        resp = await client.post(
-            f"{self._base}/GetAccountsDetail",
-            json={
-                "RequestId": request_id,
-                "WithBalance": True,
-                "WithTransactions": True,
-                "DaysOfTransactions": self._days,
-            },
-            headers=self._headers(),
-        )
-        if resp.status_code == 200:
-            return resp.json()
-        if resp.status_code != 202:
-            raise ProviderError(f"Flinks GetAccountsDetail failed with status {resp.status_code}")
-
-        # Long-running job: poll the async endpoint until it settles.
-        for _ in range(_POLL_MAX_ATTEMPTS):
-            await asyncio.sleep(_POLL_INTERVAL_SECONDS)
-            poll = await client.get(
-                f"{self._base}/GetAccountsDetailAsync/{request_id}", headers=self._headers()
-            )
-            if poll.status_code == 200:
-                return poll.json()
-            if poll.status_code != 202:
-                raise ProviderError(
-                    f"Flinks GetAccountsDetailAsync failed with status {poll.status_code}"
+        try:
+            async with asyncio.timeout(75), httpx.AsyncClient(timeout=25) as client:
+                status, request_id = await self._authorize(client, login_id)
+                if status == 203:
+                    raise ProviderError("Reconnect your bank with Flinks.", code="FLINKS_LOGIN_REQUIRED")
+                status, payload = await self._call(
+                    client, "/GetAccountsDetail", body={
+                        "RequestId": request_id, "WithBalance": True, "WithTransactions": True,
+                        "DaysOfTransactions": self._days,
+                    },
                 )
-        raise ProviderError("Flinks GetAccountsDetail timed out")
+                while status == 202:
+                    await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+                    status, payload = await self._call(
+                        client, f"/GetAccountsDetailAsync/{quote(request_id, safe='')}", poll=True
+                    )
+        except TimeoutError:
+            raise ProviderError("Flinks is still preparing the account. Sync again shortly.") from None
+        if status != 200:
+            raise ProviderError("Reconnect your bank with Flinks.", code="FLINKS_LOGIN_REQUIRED")
+        snapshot = _parse_snapshot(request_id, payload)
+        if not snapshot.accounts:
+            raise ProviderError("Flinks returned no accounts. Try syncing again.")
+        return snapshot
 
 
 def _parse_transaction(raw: dict[str, Any], currency: str) -> ProviderTransaction | None:
@@ -101,15 +127,21 @@ def _parse_transaction(raw: dict[str, Any], currency: str) -> ProviderTransactio
         return None
     credit = decimal_or_none(raw.get("Credit"))
     debit = decimal_or_none(raw.get("Debit"))
+    if credit and debit:
+        return None
+    try:
+        when = date.fromisoformat(str(raw_date)[:10])
+    except ValueError:
+        return None
     if credit is not None and (credit or not debit):
         amount = credit
     elif debit is not None:
-        amount = -debit
+        amount = -abs(debit)
     else:
         return None
     return ProviderTransaction(
         external_id=str(external_id),
-        date=date.fromisoformat(str(raw_date)[:10]),
+        date=when,
         description=str(raw.get("Description") or ""),
         amount=amount,
         currency=currency,
@@ -130,19 +162,20 @@ def _parse_snapshot(request_id: str, payload: dict[str, Any]) -> ProviderSnapsho
             for t in raw.get("Transactions") or []
             if (parsed := _parse_transaction(t, currency)) is not None
         ]
+        category = str(raw.get("Category") or "Unknown")
+        if category.lower() in {"creditcard", "credit card", "loan", "mortgage"} and balance is not None:
+            balance = -abs(balance)
         accounts.append(
             ProviderAccount(
                 external_id=str(external_id),
                 name=str(raw.get("Title") or raw.get("Category") or "Account"),
-                type=str(raw.get("Category") or "Unknown"),
+                type=category[:40],
                 currency=currency,
                 balance=balance,
                 masked_number=str(raw.get("AccountNumber") or "")[-4:] or None,
                 transactions=transactions,
             )
         )
-    if not accounts:
-        logger.warning("Flinks snapshot for request %s contained no accounts", request_id)
     return ProviderSnapshot(
         request_id=request_id,
         institution_name=payload.get("Institution"),

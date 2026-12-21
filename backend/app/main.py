@@ -78,6 +78,11 @@ async def healthz() -> dict:
     flags = {
         "plaid_configured": s.plaid_configured,
         "plaid_env": s.plaid_env,
+        "plaid_mode": s.plaid_mode,
+        "flinks_configured": s.flinks_mode != "disabled",
+        "flinks_mode": s.flinks_mode,
+        "flinks_connect_url": s.flinks_connect_url,
+        "snaptrade_mode": "live" if s.snaptrade_configured else "disabled",
         "snaptrade_configured": s.snaptrade_configured,
         "google_oauth_configured": s.google_oauth_configured,
         "apple_oauth_configured": s.apple_oauth_configured,
@@ -93,7 +98,10 @@ async def healthz() -> dict:
         async with asyncio.timeout(READINESS_TIMEOUT_SECONDS):
             async with get_engine().connect() as conn:
                 if conn.dialect.name == "postgresql":
-                    await conn.execute(text("SELECT balance_verified FROM accounts LIMIT 0"))
+                    await conn.execute(text(
+                        "SELECT a.balance_verified, u.ai_enabled, c.household_id, m.updated_at "
+                        "FROM accounts a, users u, categories c, conversations m LIMIT 0"
+                    ))
                 else:
                     await conn.execute(text("SELECT 1"))
         return {"status": "ok", "database": "up", **flags}

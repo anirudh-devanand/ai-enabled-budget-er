@@ -4,7 +4,7 @@ import {
   type TextInputProps, View,
 } from "react-native";
 import Svg, { Defs, LinearGradient, Path, Rect, Stop } from "react-native-svg";
-import type { GoalResponse, TransactionResponse } from "@woney/api-client";
+import { suggestedCategory, type GoalResponse, type TransactionResponse } from "@woney/api-client";
 import { colors, money } from "../theme";
 import { dayLabel } from "../mobile";
 import { CategoryIcon } from "./ui";
@@ -64,6 +64,12 @@ export function WarmHeader() {
 }
 
 const icons = {
+  account: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M15.5 9a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0 M5 19a8 7 0 0 1 14 0",
+  insights: "M3 21h18M6 17V9m6 8V3m6 14v-5",
+  plan: "M5 4h14v17H5z M8 2v4m8-4v4 M5 9h14 M9 15l2 2 4-5",
+  filter: "M3 7h5m4 0h9M3 17h9m4 0h5 M8 4v6h4V4z M12 14v6h4v-6z",
+  prompt: "M4 19h16M5 14l10-10 4 4-10 10H5z M13 6l4 4",
+  attach: "M19 10l-8 8a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5L9 16a2 2 0 0 1-3-3l7-7",
   eye: "M2 12Q12-3 22 12Q12 27 2 12Z M15.1 12a3.1 3.1 0 1 1-6.2 0a3.1 3.1 0 1 1 6.2 0",
   masked: "M3 3l18 18 M9 5Q16 3 22 12L19 15 M16 18Q8 22 2 12l3-4 M9 9a4 4 0 0 0 6 6",
   investment: "M4 20V4 M4 20h17 M7 14l4-5 4 3 5-7 M16 5h4v4",
@@ -229,7 +235,8 @@ export function TransactionLine({ item, hidden = false }: { item: TransactionRes
       <CategoryIcon name={item.category_name} />
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 105 }}>
         <Text style={ui.title}>{item.display_name}</Text>
-        <Text style={ui.caption}>{dayLabel(item.date)}{item.category_name ? `, ${item.category_name}` : ""}</Text>
+        <Text style={ui.caption}>{dayLabel(item.date)}{item.category_name ? `, ${item.category_name}` :
+          !hidden && suggestedCategory(item) !== "Uncategorized" ? `, ${suggestedCategory(item)} (suggested)` : ""}</Text>
         {item.needs_review && <Text style={[ui.caption, { color: colors.warning }]}>Needs review</Text>}
       </View>
       {hidden ? <Masked /> : <Text style={[ui.amount, { marginLeft: "auto", flexShrink: 1 }, Number(item.amount) > 0 && { color: colors.positive }]}>

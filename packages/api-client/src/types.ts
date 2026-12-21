@@ -165,6 +165,7 @@ export interface TransactionFilters {
 }
 
 export interface CategoryResponse {
+  is_custom?: boolean;
   id: string;
   slug: string;
   name: string;
@@ -296,7 +297,14 @@ export interface NetWorthResponse {
   total: string | null;
   totals: Record<string, string | null>;
   currency: string;
-  accounts: { id: string; name: string; balance: string | null; type: string; currency: string; provider?: string }[];
+  accounts: {
+    id: string;
+    name: string;
+    balance: string | null;
+    type: string;
+    currency: string;
+    provider?: string;
+  }[];
 }
 
 export interface NamedAmount {
@@ -308,6 +316,7 @@ export interface NamedAmount {
 }
 
 export interface MessageResponse {
+  created_at?: string;
   id: string;
   role: string;
   content: string;
@@ -315,6 +324,8 @@ export interface MessageResponse {
 }
 
 export interface ConversationResponse {
+  created_at?: string;
+  updated_at?: string;
   id: string;
   household_id: string;
   title: string;
@@ -341,4 +352,47 @@ export interface SankeyResponse {
   net: number;
   nodes: SankeyNode[];
   links: SankeyLink[];
+}
+
+export interface AISettings {
+  enabled: boolean;
+  available: boolean;
+}
+export type BankMode = "live" | "test" | "disabled";
+export interface BankStatus {
+  plaid_mode: BankMode;
+  flinks_mode: BankMode;
+  snaptrade_mode: BankMode;
+  flinks_connect_url?: string | null;
+}
+export interface DocumentInput {
+  household_id: string;
+  file: File | { uri: string; name: string; type: string };
+  account_name?: string;
+  account_type?: string;
+  institution_name?: string;
+  currency?: string;
+  date_order?: "auto" | "mdy" | "dmy";
+  sign_mode?: "auto" | "signed" | "invert";
+  purpose?: "import" | "assistant";
+}
+export interface DocumentRow {
+  id: string;
+  date: string;
+  description: string;
+  amount: string;
+  currency: string;
+  duplicate: boolean;
+  already_imported: boolean;
+  source: string;
+}
+export interface DocumentPreview {
+  format: "pdf" | "csv";
+  preview_id: string;
+  rows: DocumentRow[];
+  issues: string[];
+  skipped: number;
+  reconciliation: "unavailable" | "matched" | "mismatch";
+  totals: { currency: string; income: string; spending: string; net: string }[];
+  can_import: boolean;
 }

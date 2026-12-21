@@ -38,7 +38,7 @@ function matchBank(name: string | null | undefined): BankMeta {
     return { label: "Plaid", localSrc: "/banks/plaid.png", bg: "#0A85EA" };
   }
   if (n.includes("csv") || n.includes("import")) {
-    return { label: "CSV", localSrc: null, bg: "#2a2a2a" };
+    return { label: "File", localSrc: null, bg: "#2a2a2a" };
   }
   const initials = (name || "Bank")
     .split(/\s+/)

@@ -4,6 +4,8 @@ Woney is a Canadian personal finance app for the web, iOS and Android. Use the p
 
 **Release status** — Local beta candidate. A working production service, live provider connections and physical phone builds still require verification. See [beta checks](docs/beta.md), [hosting recovery](docs/hosting-rename.md) and [deployment](docs/deploy.md).
 
+See [rollout costs and planning decisions](docs/woney-rollout.md) and [statement import limits](docs/statement-imports.md).
+
 ## How balances work
 
 - Home lists each currency separately. Credit card debt reduces the total in its own currency. There is no exchange-rate assumption.

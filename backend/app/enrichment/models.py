@@ -6,6 +6,8 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
+    func,
     String,
     Text,
     UniqueConstraint,
@@ -24,9 +26,16 @@ class Category(Base):
     parent_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid, ForeignKey("categories.id", ondelete="SET NULL"), default=None
     )
+    household_id: Mapped[uuid.UUID | None] = mapped_column(
+        Uuid, ForeignKey("households.id", ondelete="CASCADE"), default=None, index=True
+    )
     slug: Mapped[str] = mapped_column(String(60), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(80))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+    __table_args__ = (
+        Index("uq_categories_household_name", household_id, func.lower(name), unique=True),
+    )
 
 
 class Merchant(Base):

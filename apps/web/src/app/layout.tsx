@@ -5,6 +5,7 @@ import { ThemeProvider } from "@/components/ThemeProvider";
 import "./globals.css";
 
 import "./woney.css";
+import "./workspace.css";
 
 export const metadata: Metadata = {
   title: { default: "Woney | Canadian personal finance", template: "%s | Woney" },

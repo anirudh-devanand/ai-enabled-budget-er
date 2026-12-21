@@ -27,6 +27,7 @@ for (const [width, colorScheme] of [[1360, "light"], [375, "dark"]] as const) {
         return result([{ id: "demo", name: "Example household" }]);
       }
       if (url.pathname === "/v1/assistant/conversations") {
+        if(request.method()==="GET") return result(created&&owner==="test-owner"?[{id:"chat-1",household_id:"demo",title:"Balances"}]:[]);
         return result({ id: "chat-" + ++created, household_id: "demo" }, 201);
       }
       if (url.pathname.endsWith("/messages")) {

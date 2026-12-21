@@ -1,4 +1,11 @@
+import { interpretView, type ViewSpec } from "./explore";
 import type {
+  BankStatus,
+  BudgetCategoryStatus,
+  AISettings,
+  DocumentInput,
+  DocumentPreview,
+  TransactionResponse,
   AccountDetailResponse,
   AccountResponse,
   BudgetDetailResponse,
@@ -126,6 +133,17 @@ export class MemoryTokenStorage implements TokenStorage {
   }
 }
 
+function documentForm(input: DocumentInput) {
+  const { file, ...options } = input;
+  const form = new FormData();
+  for (const [key, value] of Object.entries(options)) {
+    if (value !== undefined) form.append(key, value);
+  }
+  // React Native serializes a URI descriptor, browsers serialize a File.
+  form.append("file", file as Blob);
+  return form;
+}
+
 export class WoneyClient {
   constructor(
     private baseUrl: string,
@@ -147,11 +165,15 @@ export class WoneyClient {
     if (token) headers.Authorization = `Bearer ${token}`;
     const generation = this.session;
     const controller = new AbortController();
-    const timeout = this.opts.timeoutMs ?? (path.startsWith("/v1/connections/") && method !== "GET" ? 90000 : 25000);
+    const timeout =
+      this.opts.timeoutMs ?? (path.startsWith("/v1/connections/") && method !== "GET" ? 90000 : 25000);
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
       const resp = await fetch(this.baseUrl.replace(/\/$/, "") + path, {
-        method, headers, signal: controller.signal, credentials: "include",
+        method,
+        headers,
+        signal: controller.signal,
+        credentials: "include",
         body: form ? body : body === undefined ? undefined : JSON.stringify(body),
       });
       if (opts.auth && generation !== this.session) throw new ApiError(401, "Sign in again.");
@@ -159,17 +181,21 @@ export class WoneyClient {
         clearTimeout(timer);
         // Several views may encounter an expired token at once. Rotate once.
         const changed = token !== this.storage.getAccessToken();
-        if ((changed && this.storage.getAccessToken()) || await this.tryRefresh()) {
+        if ((changed && this.storage.getAccessToken()) || (await this.tryRefresh())) {
           if (generation !== this.session) throw new ApiError(401, "Sign in again.");
           return this.request<T>(method, path, body, { ...opts, retried: true });
         }
       }
       if (!resp.ok) {
         const data: unknown = await resp.json().catch(() => undefined);
-        throw new ApiError(resp.status, formatApiDetail(data, resp.statusText || "HTTP " + resp.status), data);
+        throw new ApiError(
+          resp.status,
+          formatApiDetail(data, resp.statusText || "HTTP " + resp.status),
+          data,
+        );
       }
       if (resp.status === 204) return undefined as T;
-      return await resp.json() as T;
+      return (await resp.json()) as T;
     } catch (err) {
       if (controller.signal.aborted) {
         throw new ApiError(408, method === "GET" ? "Read timed out" : "Outcome unknown");
@@ -199,7 +225,9 @@ export class WoneyClient {
     if (!refreshToken && !this.opts.cookieSession) return false;
     try {
       const pair = await this.request<TokenPair>(
-        "POST", "/v1/auth/refresh", refreshToken ? { refresh_token: refreshToken } : {},
+        "POST",
+        "/v1/auth/refresh",
+        refreshToken ? { refresh_token: refreshToken } : {},
       );
       if (generation !== this.session) return false;
       this.storage.setTokens(pair);
@@ -252,12 +280,7 @@ export class WoneyClient {
   }
 
   disableMfa(password?: string) {
-    return this.request<void>(
-      "POST",
-      "/v1/auth/mfa/disable",
-      password ? { password } : {},
-      { auth: true },
-    );
+    return this.request<void>("POST", "/v1/auth/mfa/disable", password ? { password } : {}, { auth: true });
   }
 
   enableMfa() {
@@ -318,22 +341,27 @@ export class WoneyClient {
   }
 
   async confirmAccountDeletion(body: DeleteConfirmRequest) {
-    const result = await this.request<{ deleted: boolean }>(
-      "POST",
-      "/v1/account/delete/confirm",
-      body,
-      { auth: true },
-    );
+    const result = await this.request<{ deleted: boolean }>("POST", "/v1/account/delete/confirm", body, {
+      auth: true,
+    });
     this.storage.clear();
     return result;
   }
 
   async listOAuthProviders() {
     const response = await this.request<{ providers: OAuthProvider[] }>("GET", "/v1/auth/oauth/providers");
-    if (!Array.isArray(response?.providers) || response.providers.some(p =>
-      !p || typeof p.id !== "string" || typeof p.name !== "string" ||
-      typeof p.enabled !== "boolean" || (p.enabled && typeof p.auth_url !== "string")
-    )) throw new ApiError(502, "Sign-in providers unavailable");
+    if (
+      !Array.isArray(response?.providers) ||
+      response.providers.some(
+        (p) =>
+          !p ||
+          typeof p.id !== "string" ||
+          typeof p.name !== "string" ||
+          typeof p.enabled !== "boolean" ||
+          (p.enabled && typeof p.auth_url !== "string"),
+      )
+    )
+      throw new ApiError(502, "Sign-in providers unavailable");
     return response;
   }
 
@@ -363,16 +391,12 @@ export class WoneyClient {
     intent?: "login" | "signup",
     state?: string | null,
   ) {
-    const result = await this.request<LoginResponse>(
-      "POST",
-      `/v1/auth/oauth/${provider}/callback`,
-      {
-        code,
-        redirect_uri: redirectUri,
-        ...(intent ? { intent } : {}),
-        ...(state ? { state } : {}),
-      },
-    );
+    const result = await this.request<LoginResponse>("POST", `/v1/auth/oauth/${provider}/callback`, {
+      code,
+      redirect_uri: redirectUri,
+      ...(intent ? { intent } : {}),
+      ...(state ? { state } : {}),
+    });
     if ("access_token" in result) this.startSession(result);
     return result;
   }
@@ -478,6 +502,37 @@ export class WoneyClient {
     );
   }
 
+  getBankStatus() {
+    return this.request<BankStatus>("GET", "/healthz");
+  }
+
+  createFlinksPortal(householdId: string, connectionId?: string) {
+    return this.request<{ portal_url: string | null }>(
+      "POST",
+      "/v1/connections/flinks/portal",
+      { household_id: householdId, connection_id: connectionId },
+      { auth: true },
+    );
+  }
+
+  previewDocument(input: DocumentInput) {
+    return this.request<DocumentPreview>("POST", "/v1/connections/import/preview", documentForm(input), {
+      auth: true,
+    });
+  }
+
+  confirmDocument(input: DocumentInput, previewId: string, selectedIds: string[]) {
+    const form = documentForm(input);
+    form.append("preview_id", previewId);
+    form.append("selected_ids", JSON.stringify(selectedIds));
+    return this.request<{ connection: ConnectionResponse; imported_transactions: number }>(
+      "POST",
+      "/v1/connections/import/confirm",
+      form,
+      { auth: true },
+    );
+  }
+
   async importCsvStatement(input: {
     householdId: string;
     accountName: string;
@@ -496,17 +551,17 @@ export class WoneyClient {
     form.append("file", input.file, input.fileName ?? "statement.csv");
 
     return this.request<{ connection: ConnectionResponse; imported_transactions: number }>(
-      "POST", "/v1/connections/import", form, { auth: true },
+      "POST",
+      "/v1/connections/import",
+      form,
+      { auth: true },
     );
   }
 
   syncConnection(connectionId: string) {
-    return this.request<ConnectionResponse>(
-      "POST",
-      `/v1/connections/${connectionId}/sync`,
-      undefined,
-      { auth: true },
-    );
+    return this.request<ConnectionResponse>("POST", `/v1/connections/${connectionId}/sync`, undefined, {
+      auth: true,
+    });
   }
 
   /** Sync all non-CSV bank connections across the user's households. */
@@ -536,31 +591,28 @@ export class WoneyClient {
   }
 
   getAccount(accountId: string) {
-    return this.request<AccountDetailResponse>(
-      "GET",
-      `/v1/connections/accounts/${accountId}`,
-      undefined,
-      { auth: true },
-    );
+    return this.request<AccountDetailResponse>("GET", `/v1/connections/accounts/${accountId}`, undefined, {
+      auth: true,
+    });
   }
 
   updateAccount(
     accountId: string,
     body: { nickname?: string | null; notes?: string | null; hidden?: boolean },
   ) {
-    return this.request<AccountResponse>(
-      "PATCH",
-      `/v1/connections/accounts/${accountId}`,
-      body,
-      { auth: true },
-    );
+    return this.request<AccountResponse>("PATCH", `/v1/connections/accounts/${accountId}`, body, {
+      auth: true,
+    });
   }
 
-  listTransactions(householdId: string, filters: TransactionFilters | number = 50, offset = 0, needsReview?: boolean) {
+  listTransactions(
+    householdId: string,
+    filters: TransactionFilters | number = 50,
+    offset = 0,
+    needsReview?: boolean,
+  ) {
     const f: TransactionFilters =
-      typeof filters === "number"
-        ? { limit: filters, offset, needsReview }
-        : filters;
+      typeof filters === "number" ? { limit: filters, offset, needsReview } : filters;
     const params = new URLSearchParams({ household_id: householdId });
     params.set("limit", String(f.limit ?? 50));
     params.set("offset", String(f.offset ?? 0));
@@ -580,12 +632,67 @@ export class WoneyClient {
     );
   }
 
+  async listAllTransactions(
+    householdId: string,
+    filters: TransactionFilters = {},
+  ): Promise<TransactionResponse[]> {
+    const rows: TransactionResponse[] = [];
+    const ids = new Set<string>();
+    let total: number | undefined;
+    do {
+      const page = await this.listTransactions(householdId, {
+        ...filters,
+        limit: 200,
+        offset: rows.length,
+      });
+      if (!Number.isSafeInteger(page.total) || page.total < 0)
+        throw new Error("Could not verify the activity count.");
+      total ??= page.total;
+      for (const row of page.items) ids.add(row.id);
+      rows.push(...page.items);
+      if (
+        total !== page.total ||
+        ids.size !== rows.length ||
+        rows.length > total ||
+        (!page.items.length && rows.length < total)
+      ) {
+        throw new Error("Activity changed during loading. Refresh to see complete totals.");
+      }
+    } while (rows.length < total);
+    return rows;
+  }
+
+  suggestCategory(transactionId: string) {
+    return this.request<{ category_id: string | null; source: "rule" | "model" | "local" }>(
+      "POST",
+      "/v1/assistant/suggest-category",
+      { transaction_id: transactionId },
+      { auth: true },
+    );
+  }
+
+  createCategory(householdId: string, name: string) {
+    return this.request<CategoryResponse>(
+      "POST",
+      "/v1/categories/",
+      { household_id: householdId, name },
+      { auth: true },
+    );
+  }
+
+  setBudgetTarget(budgetId: string, categoryId: string, target: string, rollover = true) {
+    return this.request<BudgetCategoryStatus>(
+      "PUT",
+      `/v1/budgets/${budgetId}/categories`,
+      { category_id: categoryId, target, rollover },
+      { auth: true },
+    );
+  }
+
   // --- categories & corrections ---
 
   listCategories(householdId?: string) {
-    const path = householdId
-      ? `/v1/categories/?household_id=${householdId}`
-      : `/v1/categories/`;
+    const path = householdId ? `/v1/categories/?household_id=${householdId}` : `/v1/categories/`;
     return this.request<CategoryResponse[]>("GET", path, undefined, { auth: true });
   }
 
@@ -595,12 +702,7 @@ export class WoneyClient {
     });
   }
 
-  updateCategoryPreference(
-    categoryId: string,
-    householdId: string,
-    iconKey: string,
-    color: string,
-  ) {
+  updateCategoryPreference(categoryId: string, householdId: string, iconKey: string, color: string) {
     return this.request<CategoryResponse>(
       "PUT",
       `/v1/categories/${categoryId}/preference?household_id=${householdId}`,
@@ -635,12 +737,9 @@ export class WoneyClient {
   }
 
   listBudgets(householdId: string) {
-    return this.request<BudgetResponse[]>(
-      "GET",
-      `/v1/budgets/?household_id=${householdId}`,
-      undefined,
-      { auth: true },
-    );
+    return this.request<BudgetResponse[]>("GET", `/v1/budgets/?household_id=${householdId}`, undefined, {
+      auth: true,
+    });
   }
 
   getBudget(budgetId: string) {
@@ -692,8 +791,13 @@ export class WoneyClient {
       undefined,
       { auth: true },
     );
-    if (data.currency !== currency || data.days !== days || !Array.isArray(data.nodes) ||
-        !Array.isArray(data.links) || data.nodes.some(n => !Number.isFinite(n.value) || n.value <= 0)) {
+    if (
+      data.currency !== currency ||
+      data.days !== days ||
+      !Array.isArray(data.nodes) ||
+      !Array.isArray(data.links) ||
+      data.nodes.some((n) => !Number.isFinite(n.value) || n.value <= 0)
+    ) {
       throw new Error("Cash flow data does not match this report.");
     }
     return data;
@@ -737,12 +841,9 @@ export class WoneyClient {
   }
 
   listGoals(householdId: string) {
-    return this.request<GoalResponse[]>(
-      "GET",
-      `/v1/goals/?household_id=${householdId}`,
-      undefined,
-      { auth: true },
-    );
+    return this.request<GoalResponse[]>("GET", `/v1/goals/?household_id=${householdId}`, undefined, {
+      auth: true,
+    });
   }
 
   updateGoal(goalId: string, body: GoalUpdateInput) {
@@ -752,12 +853,7 @@ export class WoneyClient {
   }
 
   contributeToGoal(goalId: string, amount: string) {
-    return this.request<GoalResponse>(
-      "POST",
-      `/v1/goals/${goalId}/contribute`,
-      { amount },
-      { auth: true },
-    );
+    return this.request<GoalResponse>("POST", `/v1/goals/${goalId}/contribute`, { amount }, { auth: true });
   }
 
   deleteGoal(goalId: string) {
@@ -774,18 +870,72 @@ export class WoneyClient {
 
   // --- assistant ---
 
-  createConversation(householdId: string) {
+  getAISettings() {
+    return this.request<AISettings>("GET", "/v1/assistant/settings", undefined, { auth: true });
+  }
+
+  setAIEnabled(enabled: boolean) {
+    return this.request<AISettings>("PATCH", "/v1/assistant/settings", { enabled }, { auth: true });
+  }
+
+  async promptView(text: string, base: ViewSpec, labels: string[] = [], useAI = false): Promise<ViewSpec> {
+    const { view, intent, explicitChart, explicitGroup } = interpretView(text, base, labels);
+    if (!useAI || !intent.length || (explicitChart && explicitGroup)) return view;
+    // Only enum values cross this boundary. Never serialize text, labels or view.
+    try {
+      const hint = await this.request<{ chart: ViewSpec["chart"] | null; group: ViewSpec["group"] | null }>(
+        "POST",
+        "/v1/assistant/view",
+        { intent },
+        { auth: true },
+      );
+      if (!explicitChart && hint.chart && ["pie", "bar", "sankey", "list", "line"].includes(hint.chart))
+        view.chart = hint.chart;
+      if (!explicitGroup && hint.group && ["merchant", "category", "month", "weekday"].includes(hint.group))
+        view.group = hint.group;
+    } catch {
+      /* The local interpretation is sufficient when the optional provider is down. */
+    }
+    return view;
+  }
+
+  listConversations(householdId: string) {
+    return this.request<ConversationResponse[]>(
+      "GET",
+      `/v1/assistant/conversations?household_id=${encodeURIComponent(householdId)}`,
+      undefined,
+      { auth: true },
+    );
+  }
+
+  renameConversation(id: string, title: string) {
+    return this.request<ConversationResponse>(
+      "PATCH",
+      `/v1/assistant/conversations/${id}`,
+      { title },
+      { auth: true },
+    );
+  }
+
+  deleteConversation(id: string) {
+    return this.request<void>("DELETE", `/v1/assistant/conversations/${id}`, undefined, { auth: true });
+  }
+
+  createConversation(householdId: string, title?: string) {
     return this.request<ConversationResponse>(
       "POST",
       "/v1/assistant/conversations",
-      { household_id: householdId },
+      { household_id: householdId, title },
       { auth: true },
     );
   }
 
   listChat(conversationId: string) {
     return this.request<MessageResponse[]>(
-      "GET", `/v1/assistant/conversations/${conversationId}/messages`, undefined, { auth: true },
+      "GET",
+      `/v1/assistant/conversations/${conversationId}/messages`,
+      undefined,
+      { auth: true },
     );
   }
 

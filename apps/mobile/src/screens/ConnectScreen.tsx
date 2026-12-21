@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Linking, Pressable, Text, View } from "react-native";
+import { defaultView, matchesLabel } from "@woney/api-client";
+import { ViewControls } from "../components/ViewControls";
 import { api } from "../api";
 import { Action, Icon, Notice, Page, ui } from "../components/Ledger";
 import { connectUrl, syncedAt, type ConnectTab } from "../mobile";
@@ -8,14 +10,17 @@ import { useAction, useData } from "./data";
 
 const options: { id: ConnectTab; name: string; detail: string }[] = [
   { id: "plaid", name: "Link a bank", detail: "Connect a supported Canadian bank with Plaid." },
+  { id: "flinks", name: "Link with Flinks", detail: "Choose Flinks for a supported Canadian institution." },
   { id: "brokerages", name: "Link a brokerage", detail: "Import holdings from Wealthsimple or Interactive Brokers with SnapTrade." },
-  { id: "csv", name: "Import a statement", detail: "Upload a CSV file for an account you manage manually." },
 ];
 
-export function ConnectScreen({ householdId, onReturn, onHome }: {
-  householdId: string; onReturn: () => void; onHome: () => void;
+export function ConnectScreen({ householdId, onReturn, onHome, onUpload }: {
+  householdId: string; onReturn: () => void; onHome: () => void; onUpload: () => void;
 }) {
   const opening = useAction();
+  const status = useData(useCallback(() => api.getBankStatus(), []));
+  const initial = defaultView("", 0);
+  const [view, setView] = useState(initial);
   const resource = useData(useCallback(() => api.listConnections(householdId), [householdId]));
   const pending = useRef(false);
   const [returned, setReturned] = useState(false);
@@ -43,25 +48,39 @@ export function ConnectScreen({ householdId, onReturn, onHome }: {
   }
 
   return (
-    <Page title="Connect" subtitle="Finish in your browser using the same Woney account. Return here to check your connections.">
+    <Page title="Connect" subtitle="Bank and brokerage links open in your browser. Use your Woney account and return here to check the connection.">
+      <Action label="Upload documents" onPress={onUpload} />
+      <Notice message={status.error} retry={status.refresh} />
       <View style={ui.paper}>
-        {options.map(({ id, name, detail }, index) => (
+        {options.map(({ id, name, detail }, index) => {
+          const mode = id === "plaid" ? status.data?.plaid_mode : id === "flinks" ? status.data?.flinks_mode : status.data?.snaptrade_mode;
+          const disabled = opening.busy || !mode || mode === "disabled";
+          return (
           <Pressable key={id} accessibilityRole="link" accessibilityHint="Opens Woney in your browser"
-            accessibilityState={{ busy: opening.pending === id, disabled: opening.busy }}
-            disabled={opening.busy} onPress={() => connect(id)}
+            accessibilityState={{ busy: opening.pending === id, disabled }}
+            disabled={disabled} onPress={() => connect(id)}
             style={({ pressed }) => [ui.row, ui.entry, !index && { borderTopWidth: 0 }, pressed && { opacity: 0.6 }]}>
             <View style={[ui.grow, { gap: 3 }]}>
               <Text style={ui.link}>{opening.pending === id ? "Opening…" : name}</Text>
               <Text style={ui.detail}>{detail}</Text>
+              <Text style={[ui.caption, mode !== "live" && { color: colors.warning }]}>
+                {mode === "live" ? "Configured for live connections" : mode === "test" ? "Test accounts only" :
+                  status.busy ? "Checking availability…" : "Currently unavailable"}
+              </Text>
             </View>
-            <Icon name="external" color={colors.accent} />
+            {!!mode && mode !== "disabled" && <Icon name="external" color={colors.accent} />}
           </Pressable>
-        ))}
+        );})}
       </View>
       <Notice message={opening.error} />
       <Text accessibilityRole="header" style={ui.heading}>Your connections</Text>
+      {!!resource.data?.length && <ViewControls value={view} onChange={setView} reset={initial}
+        scope="connections" labels={resource.data.flatMap((c) => [c.institution_name ?? "", c.provider])} />}
       <Notice message={resource.error} retry={resource.refresh} />
-      {resource.data?.map((connection) => (
+      {resource.data?.filter((c) => {
+        const name = `${c.institution_name} ${c.provider}`;
+        return matchesLabel(name, view.query) && (!view.exclude || !matchesLabel(name, view.exclude));
+      }).map((connection) => (
         <View key={connection.id} style={ui.entry}>
           <Text style={ui.title}>{connection.institution_name || connection.provider}</Text>
           <Text style={ui.detail}>{connection.status === "error" ? "Sync failed. Open your account on the website to reconnect."

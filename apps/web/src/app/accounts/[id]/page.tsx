@@ -1,5 +1,8 @@
 "use client";
 
+import { CollectionView } from "@/components/CollectionView";
+import { InlineReport } from "@/components/Explore";
+
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
@@ -152,8 +155,9 @@ export default function AccountDetailPage() {
         {holdings.length > 0 && (
           <>
             <div className="section-title">Holdings</div>
+            <CollectionView items={holdings} name={a=>a.symbol+" "+(a.name||"")} amount={a=>a.market_value}>{rows=>
             <div className="list-card" style={{ marginBottom: 24 }}>
-              {holdings.map((h) => (
+              {rows.map((h) => (
                 <div className="book-row holding" key={h.id}>
                   <div className="txn-meta">
                     <div className="name">{h.symbol}</div>
@@ -166,10 +170,11 @@ export default function AccountDetailPage() {
                   <div className="txn-amount">{formatMoney(h.market_value, h.currency)}</div>
                 </div>
               ))}
-            </div>
+            </div>}</CollectionView>
           </>
         )}
 
+        {householdId&&!isInvestment(account)&&<InlineReport householdId={householdId} accountId={accountId} currency={account.currency} source={account}/>}
         <div className="section-title">Recent activity</div>
         <div className="list-card">
           {account.recent_transactions.map((t) => (

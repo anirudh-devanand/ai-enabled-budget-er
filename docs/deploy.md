@@ -29,8 +29,9 @@ Configure each integration on the API. Register the exact web callback for each 
 | Microsoft | `WONEY_MICROSOFT_OAUTH_CLIENT_ID` and `WONEY_MICROSOFT_OAUTH_CLIENT_SECRET`. Check the app supports the intended accounts through `/common` and delegated `User.Read`. |
 | Apple | `WONEY_APPLE_OAUTH_CLIENT_ID` (Services ID), `WONEY_APPLE_OAUTH_TEAM_ID`, `WONEY_APPLE_OAUTH_KEY_ID` and `WONEY_APPLE_OAUTH_PRIVATE_KEY` (PEM). The public HTTPS callback must accept Apple's form POST through the Next.js middleware. |
 | Plaid | `WONEY_PLAID_CLIENT_ID`, `WONEY_PLAID_SECRET` and matching `WONEY_PLAID_ENV`. Start with `sandbox`. Defaults are `CA` and `transactions`. Verify Link, sync and reconnect with test data before enabling approved live access. |
+| Flinks | Configure the API instance, customer ID, auth key and API key in the [statement and bank guide](statement-imports.md). |
 | SnapTrade | `WONEY_SNAPTRADE_CLIENT_ID` and `WONEY_SNAPTRADE_CONSUMER_KEY`. Confirm read-only broker access and the portal return to `/connect?household=<id>&snaptrade=return` on the approved web origin. Verify holdings, cash and account totals against a test fixture. |
-| Assistant | Leave `WONEY_LLM_API_KEY` unset or set `WONEY_LLM_ENABLED=false` for local answers. Before enabling external calls review [assistant privacy](assistant-privacy.md) and keep `WONEY_LLM_PRIVACY_MODE=strict`. |
+| Assistant | Leave `WONEY_LLM_API_KEY` unset or set `WONEY_LLM_ENABLED=false` for local answers. Before enabling external calls review [assistant privacy](assistant-privacy.md) and obtain each user’s opt-in in Account. |
 
 ## 2. Check startup and refresh balances
 
@@ -38,14 +39,14 @@ Configure each integration on the API. Register the exact web callback for each 
 
 Use `GET /healthz` for readiness. Require HTTP 200, `status=ok` and `database=up`. The configuration flags indicate which settings are present. Verify provider behavior separately.
 
-After migration, existing linked accounts need a fresh sync. Balances and holding values can be unavailable. Check sync status, timestamps and per-currency totals. Missing live balances leave that currency's total unavailable. CSV imports contribute transactions only. Never fill missing amounts with zero. For scheduled refreshes, an authorized server-side job can call `POST /v1/ops/sync-all` with `X-Ops-Token` from secret storage. Check the `synced` and `failed` counts.
+After migration, existing linked accounts need a fresh sync. Balances and holding values can be unavailable. Check sync status, timestamps and per-currency totals. Missing live balances leave that currency's total unavailable. PDF and CSV imports contribute transactions only. Never fill missing amounts with zero. For scheduled refreshes, an authorized server-side job can call `POST /v1/ops/sync-all` with `X-Ops-Token` from secret storage. Check the `synced` and `failed` counts.
 
 ## 3. Build and verify clients
 
 1. Build Vercel from the repository root with [`vercel.json`](../vercel.json). Set `NEXT_PUBLIC_API_URL` to the verified HTTPS API origin without a trailing slash. Rebuild after URL changes so the browser client and content security policy agree.
 2. In [EAS profiles](../apps/mobile/eas.json), verify both `EXPO_PUBLIC_API_URL` and `EXPO_PUBLIC_WEB_URL` before building. For Expo Go use origins reachable from the device. Localhost on a phone refers to the phone.
 3. Use isolated test accounts. Check registration, email delivery, MFA resend, authenticator recovery and a single-use reset link. Check `GET /v1/auth/oauth/providers` from the web origin and complete each enabled flow. An existing account must use its original sign-in method.
-4. As a household owner with MFA, test bank linking, brokerage linking and CSV import. Open each from mobile, finish in the browser with the same account and return to the app. Confirm balances, investments and separate CAD and USD totals after refresh.
+4. As a household owner with MFA, test bank linking, brokerage linking and PDF and CSV review and confirmation. Open each from mobile, finish in the browser with the same account and return to the app. Confirm balances, investments and separate CAD and USD totals after refresh.
 
 ### Expo Go preview
 

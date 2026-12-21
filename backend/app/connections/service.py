@@ -301,14 +301,14 @@ async def list_connections(db: AsyncSession, household_id: uuid.UUID) -> list[Ba
 async def list_connections_for_user(
     db: AsyncSession, user_id: uuid.UUID
 ) -> list[BankConnection]:
-    """All bank connections across households the user belongs to."""
+    """Only owners may refresh a household's bank data."""
     result = await db.execute(
         select(BankConnection)
         .join(
             HouseholdMember,
             HouseholdMember.household_id == BankConnection.household_id,
         )
-        .where(HouseholdMember.user_id == user_id)
+        .where(HouseholdMember.user_id == user_id, HouseholdMember.role == "owner")
         .order_by(BankConnection.created_at)
     )
     return list(result.scalars().unique().all())
@@ -330,13 +330,13 @@ async def sync_user_connections(
             ok += 1
         except ProviderError as exc:
             fail += 1
-            if getattr(exc, "code", None) == "ITEM_LOGIN_REQUIRED":
+            if exc.code in {"ITEM_LOGIN_REQUIRED", "FLINKS_LOGIN_REQUIRED"}:
                 reauth_required.append(
                     {
                         "connection_id": connection.id,
                         "household_id": connection.household_id,
                         "institution_name": connection.institution_name,
-                        "code": "ITEM_LOGIN_REQUIRED",
+                        "code": exc.code,
                     }
                 )
         except Exception:
@@ -420,7 +420,7 @@ async def list_transactions(
         await db.execute(select(func.count()).select_from(base.subquery()))
     ).scalar_one()
     result = await db.execute(
-        base.order_by(Transaction.date.desc(), Transaction.created_at.desc())
+        base.order_by(Transaction.date.desc(), Transaction.created_at.desc(), Transaction.id.desc())
         .limit(limit)
         .offset(offset)
     )

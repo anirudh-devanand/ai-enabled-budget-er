@@ -58,7 +58,7 @@ export function subscribeBankSync(listener: (s: BankSyncState) => void) {
 function mapReauth(items: SyncReauthRequired[] | undefined): BankReauthTarget[] {
   if (!items?.length) return [];
   return items
-    .filter((item) => item.code === "ITEM_LOGIN_REQUIRED" && item.connection_id && item.household_id)
+    .filter((item) => ["ITEM_LOGIN_REQUIRED","FLINKS_LOGIN_REQUIRED"].includes(item.code) && item.connection_id && item.household_id)
     .map((item) => ({
       connectionId: item.connection_id,
       householdId: item.household_id,

@@ -22,6 +22,15 @@ class PlaidLinkTokenResponse(BaseModel):
     update_mode: bool = False
 
 
+class FlinksPortalRequest(BaseModel):
+    household_id: uuid.UUID
+    connection_id: uuid.UUID | None = None
+
+
+class FlinksPortalResponse(BaseModel):
+    portal_url: str | None
+
+
 class PlaidExchangeRequest(BaseModel):
     household_id: uuid.UUID
     public_token: str = Field(min_length=10, max_length=256)

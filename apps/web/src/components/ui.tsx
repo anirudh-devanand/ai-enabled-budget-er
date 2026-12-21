@@ -36,10 +36,8 @@ const LINKS = [
   { href: "/dashboard", label: "Home" },
   { href: "/transactions", label: "Activity" },
   { href: "/insights", label: "Insights" },
-  { href: "/budgets", label: "Budgets" },
-  { href: "/goals", label: "Goals" },
+  { href: "/plan", label: "Plan" },
   { href: "/assistant", label: "Assistant" },
-  { href: "/account", label: "Account" },
 ];
 
 export function AppShell({
@@ -141,7 +139,7 @@ export function AppShell({
         <nav aria-label="Account navigation">
           {LINKS.map((l, i) => {
             const active =
-              pathname === l.href || Boolean(pathname?.startsWith(l.href + "/"));
+              (l.href === "/plan" && ["/goals","/budgets"].includes(pathname)) || pathname === l.href || Boolean(pathname?.startsWith(l.href + "/"));
             return (
               <Link
                 key={l.href}
@@ -150,7 +148,7 @@ export function AppShell({
                 aria-current={active ? "page" : undefined}
                 ref={active ? activeLink : undefined}
               >
-                <svg viewBox="0 0 24 24" width="21" height="21" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden><path d={paths[i]}/></svg>
+                <svg viewBox="0 0 24 24" width="21" height="21" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" fill="none" aria-hidden><path d={paths[l.href==="/assistant"?5:i]}/></svg>
                 <span className="nav-link-label">{l.label}</span>
               </Link>
             );
@@ -175,6 +173,9 @@ export function AppShell({
           >
             <RefreshIcon /><span>{syncing ? "Refreshing…" : "Refresh"}</span>
           </button>
+          <Link className="profile-link" href="/account" aria-label="Account" title="Account and settings" aria-current={pathname==="/account"?"page":undefined}>
+            <svg width="21" height="21" strokeWidth="1.7" viewBox="0 0 24 24" stroke="currentColor" fill="none" aria-hidden><path d={paths[6]}/></svg>
+          </Link>
         </div>
         {mfaEnabled === false && (
           <div className="security-banner" role="status">

@@ -5,7 +5,7 @@ from datetime import date
 
 from sqlalchemy import and_
 
-from app.connections.models import BankConnection, Transaction
+from app.connections.models import Account, BankConnection, Transaction
 
 
 def cash_scope(household_id: uuid.UUID, currency: str, start: date):
@@ -14,6 +14,7 @@ def cash_scope(household_id: uuid.UUID, currency: str, start: date):
     return and_(
         BankConnection.household_id == household_id,
         BankConnection.provider != "snaptrade",
+        Account.type.not_in(("investment", "brokerage", "securities")),
         Transaction.currency == currency,
         Transaction.date.between(start, date.today()),
     )

@@ -90,6 +90,8 @@ async function mockInsights(page: Page) {
       : graph({Income:10000}, days === 90 ? {Housing:6000} : {Groceries:2800}, currency, days);
     const {income_total, spending_total, net} = data;
     switch (url.pathname) {
+      case "/v1/connections/accounts": return json([]);
+      case "/v1/connections/transactions": return json({items:[],total:0});
       case "/v1/users/me": return json({id:"me", display_name:"Maple", mfa_enabled:true});
       case "/v1/households/": return json([{id:"sample"}]);
       case "/v1/metrics/net-worth": return json({currency, total:"125.00", accounts:[], totals:{[currency]:"125.00"}});

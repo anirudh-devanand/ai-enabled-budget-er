@@ -10,8 +10,16 @@ class CategoryResponse(BaseModel):
     slug: str
     name: str
     parent_id: uuid.UUID | None
+    is_custom: bool = False
     icon_key: str | None = None
     color: str | None = None
+
+
+class CategoryCreate(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    household_id: uuid.UUID
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")
 
 
 class CategoryPreferenceUpdate(BaseModel):

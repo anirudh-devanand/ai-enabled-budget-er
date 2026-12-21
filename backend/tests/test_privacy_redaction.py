@@ -10,12 +10,11 @@ from uuid import uuid4
 import pytest
 
 from app.assistant.privacy import (
-    cap_history,
     redact_user_text,
-    sanitize_for_llm,
     sanitize_tool_payload,
 )
-from app.core.llm import LlmMessage, LlmResponse
+from app.core.llm import AdviceSignal, ViewRequest
+from pydantic import ValidationError
 from tests.test_budgets_goals_assistant import _setup
 
 UUID_RE = re.compile(
@@ -72,25 +71,21 @@ def test_sanitize_spending_drops_category_ids():
     assert safe == [{"name": "Dining", "amount": "12.00", "currency": "CAD"}]
 
 
-def test_sanitize_for_llm_scrubs_pan_in_messages():
-    msgs = sanitize_for_llm(
-        [
-            LlmMessage(role="system", content="sys"),
-            LlmMessage(role="user", content="card 4111111111111111 please"),
-        ]
-    )
-    assert "[REDACTED_ACCOUNT]" in msgs[1].content
-    assert "4111111111111111" not in msgs[1].content
+def test_provider_schema_cannot_represent_free_text_or_an_identifier():
+    with pytest.raises(ValidationError):
+        AdviceSignal(topic="budget", household_id=str(uuid4()))
+    with pytest.raises(ValidationError):
+        AdviceSignal(topic="a copied statement")
+    with pytest.raises(ValidationError):
+        ViewRequest(intent=["share"], messages=["previous user question"])
 
 
-def test_cap_history_keeps_system_and_tail():
-    msgs = [LlmMessage(role="system", content="s")]
-    for i in range(20):
-        msgs.append(LlmMessage(role="user", content=f"u{i}"))
-        msgs.append(LlmMessage(role="assistant", content=f"a{i}"))
-    capped = cap_history(msgs, max_turns=4)
-    assert capped[0].role == "system"
-    assert len([m for m in capped if m.role != "system"]) == 4
+def test_legacy_off_switch_cannot_disable_privacy(monkeypatch):
+    from app.core.config import Settings
+
+    monkeypatch.setenv("WONEY_LLM_PRIVACY_MODE", "off")
+    assert Settings(_env_file=None).llm_privacy_strict
+    assert "4111111111111111" not in redact_user_text("card 4111111111111111 please")
 
 
 def test_plaid_mask_never_exceeds_four_digits():
@@ -117,18 +112,10 @@ async def test_metrics_payload_sanitizes_for_llm(client, register_payload):
 async def test_chat_persists_redacted_user_text(client, register_payload, monkeypatch):
     headers, household_id = await _setup(client, register_payload)
 
-    class CaptureLlm:
-        def __init__(self) -> None:
-            self.last: list[LlmMessage] = []
+    def prohibited():
+        pytest.fail("The provider must not even be initialized before explicit consent")
 
-        async def complete(self, messages, tools=None, temperature=0.2):
-            self.last = list(messages)
-            return LlmResponse(content="All clear.", tool_calls=[])
-
-    capture = CaptureLlm()
-    monkeypatch.setattr(
-        "app.assistant.service.get_llm_client", lambda: capture
-    )
+    monkeypatch.setattr("app.assistant.service.get_llm_client", prohibited)
 
     convo = await client.post(
         "/v1/assistant/conversations",
@@ -153,11 +140,6 @@ async def test_chat_persists_redacted_user_text(client, register_payload, monkey
     assert user_msgs
     assert "4111111111111111" not in user_msgs[0]["content"]
     assert "[REDACTED_ACCOUNT]" in user_msgs[0]["content"]
-
-    outbound = " ".join(m.content for m in capture.last)
-    assert "4111111111111111" not in outbound
-    assert capture.last, "LLM client should have been invoked"
-
 
 async def test_healthz_privacy_flags(client):
     resp = await client.get("/healthz")

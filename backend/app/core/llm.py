@@ -1,212 +1,152 @@
-"""Optional LLM gateway for enrichment and the assistant.
+"""Closed, text-free request and response types for optional assistant suggestions."""
 
-When WONEY_LLM_API_KEY is unset the gateway is a no-op so the rest of the
-pipeline still works offline. The optional network provider is Anthropic.
-"""
-
-from __future__ import annotations
-
-import json
+import asyncio
 import logging
-from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import Literal, TypeVar
 
 import httpx
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
 
-@dataclass
-class LlmMessage:
-    role: str  # system | user | assistant | tool
-    content: str
-    tool_call_id: str | None = None
-    name: str | None = None
-    tool_calls: list[LlmToolCall] = field(default_factory=list)
+class _ClosedModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, revalidate_instances="always")
 
 
-@dataclass
-class LlmToolCall:
-    id: str
-    name: str
-    arguments: dict[str, Any]
+Intent = Literal[
+    "comparison", "share", "trend", "cashflow", "detail", "merchant",
+    "category", "monthly", "weekly", "plan", "spending", "income",
+]
 
 
-@dataclass
-class LlmResponse:
-    content: str | None
-    tool_calls: list[LlmToolCall]
+class ViewRequest(_ClosedModel):
+    intent: list[Intent] = Field(max_length=12)
 
 
-class LlmClient(Protocol):
-    async def complete(
-        self,
-        messages: list[LlmMessage],
-        tools: list[dict[str, Any]] | None = None,
-        temperature: float = 0.2,
-    ) -> LlmResponse: ...
+class ViewChoice(_ClosedModel):
+    chart: Literal["pie", "bar", "sankey", "list", "line"] | None = None
+    group: Literal["merchant", "category", "month", "weekday"] | None = None
 
 
-class NullLlmClient:
-    """Used when no API key is configured."""
+class CategorySignal(_ClosedModel):
+    kind: Literal[
+        "ride", "meal_delivery", "restaurant", "food_market", "food", "retail",
+        "streaming", "digital", "transit", "lodging", "utility", "unknown",
+    ]
+    recurring: bool
 
-    async def complete(
-        self,
-        messages: list[LlmMessage],
-        tools: list[dict[str, Any]] | None = None,
-        temperature: float = 0.2,
-    ) -> LlmResponse:
-        return LlmResponse(content=None, tool_calls=[])
+
+class CategoryChoice(_ClosedModel):
+    category: Literal[
+        "groceries", "dining", "transport", "shopping", "subscriptions",
+        "entertainment", "travel", "utilities",
+    ] | None
+
+
+class AdviceSignal(_ClosedModel):
+    topic: Literal["cashflow", "spending", "budget", "goals", "balances"]
+    cash_flow: Literal["surplus", "deficit", "even"] | None = None
+    concentration: Literal["majority", "distributed"] | None = None
+    target: Literal["over", "within", "reached", "incomplete"] | None = None
+    balances: Literal["partial", "complete"] | None = None
+
+
+class AdviceChoice(_ClosedModel):
+    action: Literal["compare", "largest", "review", "budget", "goal", "refresh", "reserve"]
+
+
+_VIEW_PROMPT = (
+    'Choose a chart and grouping. Respond only with JSON {"chart":..., "group":...}. '
+    'Chart must be pie, bar, sankey, list or line. Group must be merchant, category, '
+    'month or weekday. Prefer pie for shares, sankey for flows, line for trends, '
+    'list for detail and bar for comparisons. Honor explicit groupings.'
+)
+_ADVICE_PROMPT = (
+    'Choose one useful next step for this financial pattern. Return only JSON '
+    '{"action":"..."} with one of compare (periods), largest (category share), '
+    'review (transactions), budget (targets), goal (progress), refresh (missing '
+    'balances), reserve (cash buffer). Do not return any commentary.'
+)
+_CATEGORY_PROMPT = (
+    'Choose a household spending category from groceries, dining, transport, shopping, '
+    'subscriptions, entertainment, travel, utilities or null. Consider whether the '
+    'payment recurs. Use null if uncertain. Return only JSON {"category":...}.'
+)
+_Choice = TypeVar("_Choice", ViewChoice, AdviceChoice, CategoryChoice)
 
 
 class AnthropicLlmClient:
-    def __init__(self, api_key: str, model: str) -> None:
-        self._api_key = api_key
-        self._model = model
+    """The transport accepts neither arbitrary messages nor caller-selected tools."""
 
-    async def complete(
-        self,
-        messages: list[LlmMessage],
-        tools: list[dict[str, Any]] | None = None,
-        temperature: float = 0.2,
-    ) -> LlmResponse:
-        system = "\n".join(m.content for m in messages if m.role == "system")
-        body_messages: list[dict[str, Any]] = []
-        for m in messages:
-            if m.role == "system":
-                continue
-            if m.role == "tool":
-                # Anthropic expects *all* parallel results in one user turn,
-                # immediately following the assistant's tool_use blocks.
-                if not body_messages or body_messages[-1]["role"] != "user":
-                    body_messages.append({"role": "user", "content": []})
-                body_messages[-1]["content"].append({
-                    "type": "tool_result", "tool_use_id": m.tool_call_id, "content": m.content,
-                })
-            elif m.role == "assistant" and m.tool_calls:
-                blocks = [{"type": "text", "text": m.content}] if m.content else []
-                blocks.extend({
-                    "type": "tool_use", "id": call.id, "name": call.name, "input": call.arguments,
-                } for call in m.tool_calls)
-                body_messages.append({"role": "assistant", "content": blocks})
-            else:
-                body_messages.append({"role": m.role, "content": m.content})
+    async def view(self, request: ViewRequest) -> ViewChoice | None:
+        tokens = sorted(set(ViewRequest.model_validate(request).intent))
+        if not tokens:
+            return None
+        return await self._choose(ViewRequest(intent=tokens), ViewChoice)
 
-        payload: dict[str, Any] = {
-            "model": self._model,
-            "max_tokens": 2048,
-            "temperature": temperature,
-            "messages": body_messages,
-        }
-        if system:
-            payload["system"] = system
-        if tools:
-            payload["tools"] = [
-                {
-                    "name": t["name"],
-                    "description": t.get("description", ""),
-                    "input_schema": t.get("parameters", {"type": "object", "properties": {}}),
-                }
-                for t in tools
-            ]
+    async def advice(self, signal: AdviceSignal) -> AdviceChoice | None:
+        return await self._choose(AdviceSignal.model_validate(signal), AdviceChoice)
 
-        async with httpx.AsyncClient(timeout=15) as client:
-            resp = await client.post(
-                "https://api.anthropic.com/v1/messages",
-                headers={
-                    "x-api-key": self._api_key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
+    async def category(self, signal: CategorySignal) -> CategoryChoice | None:
+        return await self._choose(CategorySignal.model_validate(signal), CategoryChoice)
+
+    async def _choose(
+        self, data: AdviceSignal | ViewRequest | CategorySignal, response_type: type[_Choice]
+    ) -> _Choice | None:
+        settings = get_settings()
+        if not settings.llm_outbound_enabled:
+            return None
+        if type(data) is ViewRequest:
+            prompt = _VIEW_PROMPT
+        elif type(data) is AdviceSignal:
+            prompt = _ADVICE_PROMPT
+        elif type(data) is CategorySignal:
+            prompt = _CATEGORY_PROMPT
+        else:
+            raise TypeError("Only structured assistant signals are accepted")
+        packet = type(data).model_validate(data).model_dump_json(exclude_none=True)
+        options = {}
+        if settings.llm_model == "claude-haiku-5-5":
+            # These single-choice requests don't need a reasoning budget. Derive the
+            # provider schema from the same closed types we enforce on the response.
+            schema = response_type.model_json_schema()
+            for prop in schema["properties"].values():
+                prop.pop("default", None)
+            schema["required"] = list(schema["properties"])
+            options = {
+                "thinking": {"type": "disabled"},
+                "output_config": {
+                    "effort": "low",
+                    "format": {"type": "json_schema", "schema": schema},
                 },
-                json=payload,
-            )
-            resp.raise_for_status()
-            data = resp.json()
-
-        content_text = None
-        tool_calls: list[LlmToolCall] = []
-        for block in data.get("content") or []:
-            if block.get("type") == "text":
-                content_text = (content_text or "") + block.get("text", "")
-            elif block.get("type") == "tool_use":
-                tool_calls.append(
-                    LlmToolCall(
-                        id=block["id"],
-                        name=block["name"],
-                        arguments=block.get("input") or {},
-                    )
+            }
+        try:
+            async with asyncio.timeout(5), httpx.AsyncClient(timeout=4, trust_env=False) as client:
+                response = await client.post(
+                    "https://api.anthropic.com/v1/messages",
+                    headers={
+                        "x-api-key": settings.llm_api_key or "",
+                        "anthropic-version": "2023-06-01",
+                    },
+                    json={
+                        "model": settings.llm_model, "max_tokens": 64, **options,
+                        "system": prompt, "messages": [{"role": "user", "content": packet}],
+                    },
                 )
-        return LlmResponse(content=content_text, tool_calls=tool_calls)
+                response.raise_for_status()
+                result = response.json()
+                if result.get("stop_reason", "end_turn") != "end_turn":
+                    return None
+                block, = result["content"]
+                if block["type"] == "text":
+                    return response_type.model_validate_json(block["text"])
+        except (TimeoutError, httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+            logger.warning("Assistant suggestion unavailable")
+        return None
 
 
-def get_llm_client() -> LlmClient:
-    settings = get_settings()
-    if not settings.llm_outbound_enabled:
-        return NullLlmClient()
-    if settings.llm_provider == "anthropic":
-        return AnthropicLlmClient(settings.llm_api_key or "", settings.llm_model)
-    logger.warning("Unknown LLM provider %s; using null client", settings.llm_provider)
-    return NullLlmClient()
-
-
-@dataclass
-class MerchantProposal:
-    merchant_name: str
-    category_slug: str
-    confidence: float
-
-
-async def propose_merchant_category(
-    client: LlmClient,
-    descriptor: str,
-    amount: str,
-    category_slugs: list[str],
-) -> MerchantProposal | None:
-    """Ask the LLM to resolve a residual descriptor. Returns None if unavailable."""
-    if isinstance(client, NullLlmClient):
-        return None
-    # Same privacy scrub as assistant — bank descriptors may contain account-like digits.
-    from app.assistant.privacy import redact_user_text
-
-    safe_descriptor = redact_user_text(descriptor or "")
-    safe_amount = redact_user_text(str(amount or ""))
-    prompt = (
-        "Resolve this bank transaction descriptor into a human merchant name and "
-        "one category slug from the allowed list. Reply with ONLY JSON: "
-        '{"merchant_name":"...","category_slug":"...","confidence":0.0-1.0}. '
-        "If you cannot tell, set confidence below 0.6.\n"
-        f"Descriptor: {safe_descriptor}\nAmount: {safe_amount}\n"
-        f"Allowed categories: {', '.join(category_slugs)}"
-    )
-    try:
-        result = await client.complete(
-            [LlmMessage(role="user", content=prompt)], temperature=0.0
-        )
-    except Exception:
-        logger.exception("LLM enrichment call failed")
-        return None
-    if not result.content:
-        return None
-    text = result.content.strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        if text.startswith("json"):
-            text = text[4:]
-        text = text.strip()
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    slug = data.get("category_slug")
-    name = data.get("merchant_name")
-    try:
-        conf = float(data.get("confidence") or 0)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not isinstance(name, str) or not name.strip() or slug not in category_slugs or not 0.6 <= conf <= 1:
-        return None
-    return MerchantProposal(merchant_name=name.strip()[:120], category_slug=slug, confidence=conf)
+def get_llm_client() -> AnthropicLlmClient | None:
+    return AnthropicLlmClient() if get_settings().llm_outbound_enabled else None

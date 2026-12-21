@@ -177,9 +177,10 @@ async def generate_plan(db: AsyncSession, goal: Goal) -> Plan:
     spend = await category_spend_map(db, goal.household_id, goal.currency)
     cuts = recommend_cuts(spend, projection.gap, currency=goal.currency) if projection.gap > 0 else []
 
-    categories = {
-        c.slug: c for c in (await db.execute(select(Category))).scalars()
-    }
+    available = await db.scalars(select(Category).where(
+        Category.household_id.is_(None) | (Category.household_id == goal.household_id)
+    ))
+    categories = {c.slug: c for c in available}
     needed = format_money(projection.monthly_needed, goal.currency)
     summary = (
         f"Need {needed}/month. "
