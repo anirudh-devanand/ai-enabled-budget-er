@@ -64,11 +64,20 @@ def _safe_id(value: object) -> str:
 
 
 def _account_type(raw: dict) -> str:
-    for value in (raw.get("Type"), raw.get("Category"), raw.get("Title")):
-        normalized = re.sub(r"[^a-z]", "", str(value).lower())
-        if normalized in {"creditcard", "credit", "lineofcredit", "creditline"}:
+    # Flinks uses LoanPersonal as well as human-readable product names.
+    # Prefer provider classifications and never infer debt from a nickname suffix.
+    for key in ("Type", "AccountType", "Category", "Title"):
+        normalized = re.sub(r"[^a-z]", "", str(raw.get(key) or "").lower())
+        if normalized in {"credit", "creditcard", "creditline", "lineofcredit", "heloc"} or (
+            key != "Title" and normalized.endswith(("creditcard", "lineofcredit"))
+        ):
             return "credit"
-        if normalized in {"loan", "mortgage", "loans", "mortgages"}:
+        if normalized in {"loan", "loans", "mortgage", "mortgages", "personalloan"} or (
+            key != "Title" and (
+                normalized.startswith(("loan", "mortgage"))
+                or normalized.endswith(("loan", "mortgage"))
+            )
+        ):
             return "loan"
         if normalized in {"checking", "chequing"}:
             return "chequing"
@@ -76,7 +85,12 @@ def _account_type(raw: dict) -> str:
             return "savings"
         if normalized in {"investment", "investments", "brokerage"}:
             return "investment"
-    return str(raw.get("Type") or raw.get("Category") or "other")[:40]
+    for value in (raw.get("Type"), raw.get("Category")):
+        if isinstance(value, str) and value.strip().lower() not in {"", "unknown", "operations"}:
+            return value.strip()[:40]
+    if str(raw.get("Title") or "").strip().lower() == "business account":
+        return "business"
+    return "other"
 
 
 

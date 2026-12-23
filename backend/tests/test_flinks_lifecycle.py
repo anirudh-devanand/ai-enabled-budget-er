@@ -59,6 +59,8 @@ def toolbox(monkeypatch):
                 ]},
                 {"Id": "card", "Category": "CreditCard", "Currency": "CAD",
                  "Balance": {"Current": 65, "Available": 4000}},
+                {"Id": "debt", "Type": "LoanPersonal", "Currency": "CAD",
+                 "Balance": {"Current": 200000}},
             ],
         }
 
@@ -87,7 +89,9 @@ async def test_resume_dedupe_and_disconnect(client, register_payload, toolbox):
     second = await client.post(BASE + "/", headers=headers, json={**data, "login_id": str(uuid.uuid4())})
     assert second.status_code == 409 and second.json()["detail"] == "flinks_duplicate"
     accounts = (await client.get(BASE + "/accounts", headers=headers, params=data)).json()
-    assert {a["type"]: Decimal(a["balance"]) for a in accounts} == {"chequing": 300, "credit": -65}
+    assert {a["type"]: Decimal(a["balance"]) for a in accounts} == {
+        "chequing": 300, "credit": -65, "loan": -200000,
+    }
     tx = (await client.get(BASE + "/transactions", headers=headers, params=data)).json()
     assert tx["total"] == 2
     assert {Decimal(t["amount"]) for t in tx["items"]} == {Decimal("-4.55"), 1500}
