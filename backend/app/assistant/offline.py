@@ -75,6 +75,11 @@ def offline_request(question: str, previous: str = "") -> tuple[str, dict, list[
         if rule and rule.merchant:
             merchant = rule.merchant
             intent = "merchants"
+    # Labels shown by Activity can come from the bank rather than a merchant rule.
+    # Ask for merchant rows for a specific purchase subject, even if it is unfamiliar.
+    search_labels = bool(re.search(r"\b(?:spend(?:ing)?|spent|paid)\b.*?\b(?:on|at)\s+\S", subject))
+    if intent == "spending" and search_labels:
+        intent = "merchants"
     currency = re.search(r"\b(cad|usd|eur|gbp|jpy|inr|cny|aud|nzd|chf|hkd)\b", q)
     period = re.search(
         r"\b(?:today|yesterday|this (?:month|week|year)|last (?:month|week|year)|"
@@ -106,6 +111,7 @@ def offline_request(question: str, previous: str = "") -> tuple[str, dict, list[
         "currency": currency[0].upper() if currency else "CAD",
         "days": days, "end": end, "period": label,
         "by_merchant": intent == "merchants",
+        "search_labels": search_labels and not merchant,
         "question": subject, "merchant": merchant,
     }
     if intent in _CATEGORIES or intent in {"spending", "merchants"}:
@@ -178,13 +184,14 @@ def prepare_reply(intent: str, args: dict, results: dict[str, str]) -> OfflineRe
             )
             if match:
                 label = match
-                rows = [r for r in rows if r["name"] == match]
-            elif intent == "merchants" and re.search(r"\bat\b", question):
+                # Insights groups Prime with Amazon. Keep the narrower Prime query available.
+                names = {"Amazon", "Amazon Prime"} if match == "Amazon" else {match}
+                rows = [r for r in rows if r["name"] in names]
+                if match == "Amazon" and len(rows) > 1:
+                    rows = [{"name": match, "currency": args["currency"],
+                             "amount": str(sum(Decimal(r["amount"]) for r in rows))}]
+            elif args.get("search_labels") or (intent == "merchants" and re.search(r"\bat\b", question)):
                 label = "matching merchant"
-                rows = []
-            elif intent == "spending" and re.search(r"\b(?:spend(?:ing)?|spent)\b.*\bon\s+\S", question):
-                # An unrecognized subject must never fall through to the entire household.
-                label = "matching"
                 rows = []
         data["get_spending_summary"] = rows
         narrowed = len(rows) < count

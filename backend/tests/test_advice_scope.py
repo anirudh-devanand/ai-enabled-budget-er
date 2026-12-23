@@ -1,6 +1,7 @@
 """Chat suggestions must describe only the local answer the user actually sees."""
 
 import json
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,6 +12,7 @@ from app.assistant.offline import OfflineReply
 from app.core.config import get_settings
 from app.core.llm import AdviceChoice, AdviceSignal
 from tests.test_assistant_integrations import _chat
+from tests.test_enrichment_flow import _setup_with_snapshot, _snapshot, _txn
 
 
 async def test_merchant_scope_and_persisted_tip_source(client, register_payload, monkeypatch):
@@ -108,3 +110,34 @@ def test_actions_fit_the_answer(pattern, action, expected):
         assert expected in tip
     else:
         assert not tip
+
+async def test_chat_matches_activity_labels_and_prime_without_sending_descriptors(client, register_payload, monkeypatch):
+    snapshot = _snapshot([
+        _txn("first", "TRXCHE DE39.", "-39.93", 1),
+        _txn("second", "TRXCHE DE39.", "-39.93", 2),
+        _txn("near", "TRXCHE DE40.", "-90.00", 3),
+        _txn("money", "NATIONAL MONEY", "-80.20", 4),
+        _txn("market", "AMZN MKTP", "-75.85", 5),
+        _txn("membership", "AMAZON PRIME", "-11.99", 6),
+    ])
+    for txn in snapshot.accounts[0].transactions:
+        txn.date = date.today()
+    headers, hid, _ = await _setup_with_snapshot(client, register_payload, snapshot)
+    created = await client.post("/v1/assistant/conversations", headers=headers, json={"household_id": hid})
+    url = "/v1/assistant/conversations/" + created.json()["id"] + "/messages"
+    monkeypatch.setattr(get_settings(), "llm_api_key", "fixture-only")
+    advice = AsyncMock(return_value=AdviceChoice(action="review"))
+    monkeypatch.setattr(service, "get_llm_client", lambda: SimpleNamespace(advice=advice))
+    await client.patch("/v1/assistant/settings", headers=headers, json={"enabled": True, "provider": "anthropic"})
+    for label, expected in [
+        ("Trxche De39", "79.86"), ("National Money", "80.20"),
+        ("Amazon", "87.84"), ("Amazon Prime", "11.99"),
+    ]:
+        reply = (await client.post(url, headers=headers, json={
+            "message": f"How much did I spend on {label} this month in CAD?",
+        })).json()
+        assert f"${expected} CAD" in reply["content"], reply["content"]
+        advice.assert_awaited_with(AdviceSignal(topic="spending", concentration="majority"))
+    no_match = (await client.post(url, headers=headers, json={"message": "How much did I spend on Trxche De41?"})).json()
+    assert no_match["content"].startswith("No matching merchant")
+    assert advice.await_count == 4

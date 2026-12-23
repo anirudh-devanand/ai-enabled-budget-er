@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import {
   analyzeView,
+  assistantReportPrompt,
   defaultView,
   documentTransactions,
   interpretView,
@@ -277,4 +278,17 @@ test("strict dates and amounts respect the boundary while inclusive phrases keep
   expect(analyzeView(rows, query("before 2024-03-20")).items).toHaveLength(0);
   expect(analyzeView(rows, query("after 2024-03-20")).items).toHaveLength(0);
   expect(analyzeView(rows, query("since 2024-03-20")).items).toHaveLength(1);
+});
+
+test("Assistant opens transaction lists and distinguishes Amazon totals from Prime", () => {
+  const rows = [row("shop", "AMZN MKTP", "-75.85"), row("subscription", "AMZN.CA PRIME", "-11.99")];
+  const command = "Show me a list of Amazon transactions this month";
+  const list = query(assistantReportPrompt(command)!);
+  expect(list).toMatchObject({ chart: "list", query: "Amazon" });
+  expect(analyzeView(rows, list).sankey.spending_total).toBe(87.84);
+  const prime = query("Show Amazon Prime purchases as a list");
+  expect(analyzeView(rows, prime).items.map((r) => r.id)).toEqual(["subscription"]);
+  expect(assistantReportPrompt("List my goals")).toBeUndefined();
+  expect(analyzeView(rows, query("List my transactions")).items).toHaveLength(2);
+  expect(analyzeView(rows, query("Show me a list of Trxche De41 transactions this month")).items).toHaveLength(0);
 });

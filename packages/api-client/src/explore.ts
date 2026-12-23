@@ -133,6 +133,8 @@ function matches(row: TransactionResponse, query: string) {
     if (/^(subscriptions?|streaming)$/.test(term))
       return /subscription|streaming/i.test(cat) || suggestedCategory(row) === "Subscriptions";
     if (term === "uber") return merchant === "Uber";
+    if (term === "amazon prime")
+      return /\b(?:amazon|amzn)(?: ca)? prime\b/.test(normalize(fields + " " + (row.merchant_name || "")));
     return matchesLabel(fields, term);
   });
 }
@@ -195,7 +197,9 @@ export function assistantReportPrompt(text: string) {
   const visual = /\b(sankey|flow diagram|pie|donut|doughnut|bars|histogram|timeline|chart|graph|trend|over time|table|transactions only)\b/i;
   const compare = /\b(vs|versus|against|compare|compared (?:to|with))\b/i;
   const group = /\b(group by|by (?:merchants?|vendors?|stores?|categor(?:y|ies)|month|weekday)|per merchant|list (?:my )?(?:spending|transactions|purchases))\b/i;
-  return visual.test(command) || compare.test(command) || group.test(command) ? text : undefined;
+  const list = /\bas a list\b/i.test(command) ||
+    (/\blist\b/i.test(command) && /\b(?:transactions?|purchases?|expenses?|payments?|deposits?)\b/i.test(command));
+  return visual.test(command) || compare.test(command) || group.test(command) || list ? text : undefined;
 }
 
 export function interpretView(input: string, base: ViewSpec, labels: string[] = [], now = new Date()) {
@@ -276,6 +280,7 @@ export function interpretView(input: string, base: ViewSpec, labels: string[] = 
     ...new Set([
       ...labels,
       ...businesses.map((b) => b[1]),
+      "Amazon Prime",
       "other restaurants",
       "restaurants",
       "dining",
@@ -316,12 +321,16 @@ export function interpretView(input: string, base: ViewSpec, labels: string[] = 
   } else if (/\b(all merchants|all categories|all transactions)\b/.test(text)) {
     view.query = view.compare = view.exclude = "";
   } else {
-    const unknown = text.match(
+    // A missing merchant must yield an empty list, never the whole household.
+    const listSubject = text.match(
+      /\blist (?:of )?(.+?) (?:transactions?|purchases?|expenses?|payments?|deposits?)\b/,
+    )?.[1].replace(/^(?:(?:all|my|our|the|recent|latest|largest|smallest|last|past|this|month|week|year|weekend|weekday|cad|usd|\d+)\b\s*)+/, "");
+    const unknown = listSubject || text.match(
       /\b(?:at|spent on|spend on|merchant named|category named) (.+?)(?= (?:last|this|in|over|from|by|as|during|past) |$)/,
     )?.[1];
     if (unknown && !/^(?:least|most|weekends?|weekdays?|saturdays?|sundays?)\b/.test(unknown)) {
       view.query = unknown;
-      view.compare = "";
+      view.compare = view.exclude = "";
     }
   }
   if (exclude[1]) view.exclude = find(exclude[1]) || exclude[1];

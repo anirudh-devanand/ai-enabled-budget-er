@@ -12,11 +12,13 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.assistant.privacy import sanitize_tool_payload
+from app.assistant.privacy import redact_user_text, sanitize_tool_payload
 from app.budgets import service as budget_service
 from app.connections.models import Account, BankConnection, Transaction
 from app.connections.reporting import cash_scope
+from app.core.security import decrypt_field
 from app.enrichment.models import Category, Merchant, TransactionEnrichment
+from app.enrichment.normalize import prettify_descriptor
 from app.metrics import service as metrics_service
 from app.planner import service as planner_service
 from app.planner.engine import simulate_scenario
@@ -55,6 +57,29 @@ async def run_tool(
             ))).one()
             return json.dumps({"income": str(income or 0), "spending": str(abs(spending or 0))})
         by_merchant = arguments.get("by_merchant", False)
+        if by_merchant and arguments.get("search_labels"):
+            # Unenriched descriptions are encrypted individually. Use the same local
+            # display label as Activity without including raw descriptions in the report.
+            rows = await db.execute(
+                base.outerjoin(TransactionEnrichment, Transaction.id == TransactionEnrichment.transaction_id)
+                .outerjoin(Merchant, TransactionEnrichment.merchant_id == Merchant.id)
+                .where(Transaction.amount < 0)
+                .with_only_columns(Merchant.name, Transaction.raw_description, Transaction.amount)
+                .select_from(Transaction)
+            )
+            totals: dict[str, Decimal] = {}
+            for merchant, encrypted, amount in rows:
+                label = merchant
+                if not label:
+                    plain = decrypt_field(encrypted)
+                    if not plain or plain.startswith("enc:v1:"):
+                        continue
+                    label = prettify_descriptor(redact_user_text(plain))
+                totals[label] = totals.get(label, Decimal(0)) - amount
+            return _local_json(name, [
+                {"name": label, "currency": currency, "amount": amount}
+                for label, amount in totals.items()
+            ])
         group = Merchant if by_merchant else Category
         key = TransactionEnrichment.merchant_id if by_merchant else TransactionEnrichment.category_id
         amounts = func.sum(Transaction.amount)

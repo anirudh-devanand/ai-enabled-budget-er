@@ -138,6 +138,7 @@ test("Assistant routes visual requests to reports and keeps ordinary messages in
   for (const [text, chart] of [
     ["Show me a pie chart by merchant", "pie"], ["Cash flow as a Sankey", "sankey"],
     ["Bar chart of groceries", "bar"], ["Line graph over time", "line"], ["List my transactions", "list"],
+    ["Show me a list of Amazon transactions this month", "list"], ["Amazon as a list", "list"],
   ]) {
     assert.equal(parseViewPrompt(assistantReportPrompt(text), defaultView()).chart, chart);
   }
