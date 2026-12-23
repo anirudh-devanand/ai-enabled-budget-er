@@ -1,16 +1,12 @@
-"""Plaid bank aggregation client (Canada-friendly indie path).
-
-Flow: frontend opens Plaid Link with a link_token from /link/token/create;
-onSuccess yields a public_token; we exchange it for an access_token and store
-that encrypted (same role as a Flinks loginId). Sync pulls accounts +
-transactions via /accounts/get and /transactions/get.
-"""
+"""Server-side Plaid Link, Item lifecycle and validated transport for Woney."""
 
 from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import date, timedelta
+import re
+from dataclasses import dataclass, field
+from datetime import date
 from typing import Any
 
 import httpx
@@ -29,7 +25,6 @@ logger = logging.getLogger(__name__)
 
 _HOSTS = {
     "sandbox": "https://sandbox.plaid.com",
-    "development": "https://development.plaid.com",
     "production": "https://production.plaid.com",
 }
 
@@ -49,6 +44,8 @@ def _host(env: str) -> str:
 
 
 def _map_account_type(subtype: str | None, type_: str | None) -> str:
+    if (type_ or "").lower() == "investment":
+        return "investment"
     key = (subtype or type_ or "").lower()
     if key in {"checking", "chequing"}:
         return "chequing"
@@ -58,160 +55,160 @@ def _map_account_type(subtype: str | None, type_: str | None) -> str:
         return "credit"
     if key in {"loan", "mortgage"} or (type_ or "").lower() == "loan":
         return "loan"
-    if (type_ or "").lower() == "investment":
-        return "investment"
     return type_ or subtype or "other"
 
 
+TEST_INSTITUTION = "ins_43"
+TEST_BANK_NAME = "Tartan-Dominion Bank of Canada"
+
+# The public API returns a short app-specific reason. The operator gets an
+# allowlisted code and opaque support reference, never provider messages.
+_SETUP_ERRORS = frozenset({
+    "INVALID_API_KEYS", "INVALID_PRODUCT", "PRODUCT_NOT_ENABLED", "INVALID_FIELD",
+    "INVALID_CONFIGURATION", "INVALID_REQUEST", "MISSING_FIELDS",
+    "INVALID_LINK_CUSTOMIZATION", "INVALID_ENVIRONMENT", "UNAUTHORIZED_ENVIRONMENT",
+    "INSTITUTION_NOT_SUPPORTED", "INVALID_CLIENT_ID", "INVALID_SECRET",
+})
+_KNOWN_ERRORS = _SETUP_ERRORS | {
+    "ITEM_NOT_FOUND", "ITEM_LOGIN_REQUIRED", "INVALID_PUBLIC_TOKEN",
+    "INVALID_ACCESS_TOKEN", "RATE_LIMIT_EXCEEDED", "PRODUCT_NOT_READY",
+    "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION", "INTERNAL_SERVER_ERROR",
+    "PLANNED_MAINTENANCE", "ITEM_NOT_SUPPORTED",
+}
+
+
+def public_reason(exc: ProviderError) -> str:
+    if exc.code in _SETUP_ERRORS:
+        return "plaid_setup"
+    if exc.code == "INVALID_PUBLIC_TOKEN":
+        return "plaid_expired"
+    if exc.code == "INVALID_ACCESS_TOKEN":
+        return "plaid_incompatible"
+    return "plaid_unavailable"
+
+
+@dataclass(frozen=True)
+class PlaidItem:
+    item_id: str
+    access_token: str = field(repr=False)
+
+
+def _required(data: dict, key: str) -> str:
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ProviderError("Plaid returned an incomplete response.")
+    return value
+
+
+def _countries() -> list[str]:
+    return [c.strip().upper() for c in get_settings().plaid_country_codes.split(",") if c.strip()]
+
+
+def _history() -> dict[str, int]:
+    return {"days_requested": max(1, min(get_settings().plaid_days_of_transactions, 730))}
+
+
 class PlaidProvider:
-    """`login_id` for this provider is a Plaid access_token."""
+    """Keep every API operation and every durable bank credential on the server."""
 
     async def create_link_token(
-        self,
-        *,
-        client_user_id: str,
-        access_token: str | None = None,
+        self, *, client_user_id: str, access_token: str | None = None
     ) -> str:
         settings = get_settings()
-        if not settings.plaid_configured:
-            raise ProviderError(
-                "Plaid is not configured (set WONEY_PLAID_CLIENT_ID and WONEY_PLAID_SECRET "
-                "— or legacy LEDGER_PLAID_* — on the Render API service, not only on Vercel; "
-                "redeploy, then GET /healthz should show plaid_configured: true)"
-            )
         body: dict[str, Any] = {
-            "client_id": settings.plaid_client_id,
-            "secret": settings.plaid_secret,
-            "client_name": "Woney",
-            "language": "en",
-            "country_codes": [
-                c.strip().upper() for c in settings.plaid_country_codes.split(",") if c.strip()
-            ],
+            "client_name": "Woney", "language": "en", "country_codes": _countries(),
             "user": {"client_user_id": client_user_id},
         }
         if access_token:
-            # Update mode — re-auth an existing Item. Do not send products.
             body["access_token"] = access_token
         else:
-            body["products"] = [
-                p.strip() for p in settings.plaid_products.split(",") if p.strip()
-            ]
-        data = await self._post("/link/token/create", body)
-        token = data.get("link_token")
-        if not token:
-            raise ProviderError("Plaid did not return a link_token")
-        return str(token)
+            products = [p.strip().lower() for p in settings.plaid_products.split(",") if p.strip()]
+            if products != ["transactions"]:
+                raise ProviderError("Woney requires Transactions only.", code="INVALID_PRODUCT")
+            body["products"] = products
+            body["transactions"] = _history()
+            if callback := settings.plaid_callback():
+                body["webhook"] = callback
+        return _required(await self._post("/link/token/create", body), "link_token")
 
-    async def exchange_public_token(self, public_token: str) -> str:
+    async def create_canadian_sample(self) -> str:
+        # Plaid supplies its built-in synthetic user. The browser can choose
+        # neither the host, institution nor credentials.
         settings = get_settings()
-        if not settings.plaid_configured:
-            raise ProviderError("Plaid is not configured")
-        data = await self._post(
-            "/item/public_token/exchange",
-            {
-                "client_id": settings.plaid_client_id,
-                "secret": settings.plaid_secret,
-                "public_token": public_token,
-            },
-        )
-        access = data.get("access_token")
-        if not access:
-            raise ProviderError("Plaid did not return an access_token")
-        return str(access)
+        if settings.plaid_mode != "test" or "CA" not in _countries():
+            raise ProviderError("Canadian Sandbox is unavailable.", code="INVALID_ENVIRONMENT")
+        options: dict[str, Any] = {"transactions": _history()}
+        if callback := settings.plaid_callback():
+            options["webhook"] = callback
+        data = await self._post("/sandbox/public_token/create", {
+            "institution_id": TEST_INSTITUTION, "initial_products": ["transactions"],
+            "options": options,
+        })
+        return _required(data, "public_token")
 
-    async def fetch_snapshot(self, login_id: str) -> ProviderSnapshot:
-        settings = get_settings()
-        if not settings.plaid_configured:
-            raise ProviderError("Plaid is not configured")
-        access_token = login_id
-        auth = {
-            "client_id": settings.plaid_client_id,
-            "secret": settings.plaid_secret,
-            "access_token": access_token,
-        }
-        item = await self._post("/item/get", auth)
-        institution_name: str | None = None
-        inst_id = (item.get("item") or {}).get("institution_id")
-        if inst_id:
-            try:
-                inst = await self._post(
-                    "/institutions/get_by_id",
-                    {
-                        "client_id": settings.plaid_client_id,
-                        "secret": settings.plaid_secret,
-                        "institution_id": inst_id,
-                        "country_codes": [
-                            c.strip().upper()
-                            for c in settings.plaid_country_codes.split(",")
-                            if c.strip()
-                        ],
-                    },
-                )
-                institution_name = (inst.get("institution") or {}).get("name")
-            except ProviderError:
-                logger.warning("Could not resolve Plaid institution %s", inst_id)
+    async def exchange_public_token(self, public_token: str) -> PlaidItem:
+        data = await self._post("/item/public_token/exchange", {"public_token": public_token})
+        return PlaidItem(_required(data, "item_id"), _required(data, "access_token"))
 
-        accounts_payload = await self._post("/accounts/get", auth)
-        if not accounts_payload.get("accounts"):
-            raise ProviderError("No bank accounts are ready. Try syncing again shortly.")
-        end = date.today()
-        start = end - timedelta(days=max(30, min(settings.plaid_days_of_transactions, 730)))
-        tx_payload = await self._post(
-            "/transactions/get",
-            {
-                **auth,
-                "start_date": start.isoformat(),
-                "end_date": end.isoformat(),
-                "options": {"count": 500, "offset": 0},
-            },
-        )
-        # Paginate if needed
-        transactions = list(tx_payload.get("transactions") or [])
-        total = int(tx_payload.get("total_transactions") or len(transactions))
-        while len(transactions) < total:
-            more = await self._post(
-                "/transactions/get",
-                {
-                    **auth,
-                    "start_date": start.isoformat(),
-                    "end_date": end.isoformat(),
-                    "options": {"count": 500, "offset": len(transactions)},
-                },
-            )
-            batch = more.get("transactions") or []
-            if not batch:
-                raise ProviderError("Plaid returned an incomplete transaction history")
-            transactions.extend(batch)
+    async def get_item(self, access_token: str) -> dict:
+        data = await self._post("/item/get", {"access_token": access_token})
+        if not isinstance(data.get("item"), dict):
+            raise ProviderError("Plaid returned an incomplete Item.")
+        return data["item"]
 
-        return _parse_plaid_snapshot(
-            accounts_payload.get("accounts") or [],
-            transactions,
-            institution_name=institution_name,
-            request_id=str(accounts_payload.get("request_id") or "plaid"),
-        )
+    async def get_institution_name(self, institution_id: str) -> str | None:
+        try:
+            result = await self._post("/institutions/get_by_id", {
+                "institution_id": institution_id, "country_codes": _countries(),
+                "options": {"include_optional_metadata": True},
+            })
+        except ProviderError:
+            return None
+        institution = result.get("institution")
+        name = institution.get("name") if isinstance(institution, dict) else None
+        return name[:120] if isinstance(name, str) and name else None
+
+    async def remove_item(self, access_token: str) -> None:
+        try:
+            await self._post("/item/remove", {"access_token": access_token})
+        except ProviderError as exc:
+            if exc.code != "ITEM_NOT_FOUND":
+                raise
 
     async def _post(self, path: str, body: dict[str, Any]) -> dict[str, Any]:
         settings = get_settings()
+        if not settings.plaid_configured:
+            raise ProviderError("Plaid is unavailable.", code="INVALID_CONFIGURATION")
         url = f"{_host(settings.plaid_env)}{path}"
+        headers = {
+            "PLAID-CLIENT-ID": settings.plaid_client_id or "",
+            "PLAID-SECRET": settings.plaid_secret or "",
+            "Plaid-Version": "2020-09-14",
+        }
+        payload = {k: v for k, v in body.items() if k not in ("client_id", "secret")}
         try:
-            async with httpx.AsyncClient(timeout=60.0) as client:
-                resp = await client.post(url, json=body)
-        except httpx.HTTPError:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(22, connect=6), trust_env=False) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+        except (httpx.HTTPError, UnicodeError, ValueError) as exc:
+            reason = "timeout" if isinstance(exc, httpx.TimeoutException) else "transport"
+            logger.warning("Plaid %s %s", path, reason)
             raise ProviderError("Plaid could not be reached. Try again later.") from None
         try:
             data = resp.json()
-        except ValueError as exc:
-            raise ProviderError(f"Plaid returned non-JSON ({resp.status_code})") from exc
-        if resp.status_code >= 400:
-            code = data.get("error_code") if isinstance(data, dict) else None
+        except ValueError:
+            data = None
+        if not resp.is_success or not isinstance(data, dict):
+            obj = data if isinstance(data, dict) else {}
+            raw_code = obj.get("error_code")
+            code = raw_code if isinstance(raw_code, str) and raw_code in _KNOWN_ERRORS else None
+            ref = obj.get("request_id")
+            if not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9]{8,20}", ref):
+                ref = "-"
+            logger.warning("Plaid %s HTTP %d %s ref=%s", path, resp.status_code,
+                           code or ("rejected" if obj else "invalid-response"), ref)
             if code == "ITEM_LOGIN_REQUIRED":
-                raise ProviderError(
-                    "Your bank needs you to sign in again. Reconnect it with Plaid Link update mode.",
-                    code=code,
-                )
+                raise ProviderError("Reconnect your bank to continue.", code=code)
             raise ProviderError("Plaid could not complete the request. Try again shortly.", code=code)
-        if not isinstance(data, dict):
-            raise ProviderError("Plaid returned an incomplete response.")
         return data
 
 

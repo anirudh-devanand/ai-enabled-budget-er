@@ -31,9 +31,15 @@ class FlinksPortalResponse(BaseModel):
     portal_url: str | None
 
 
-class PlaidExchangeRequest(BaseModel):
+class PlaidSandboxRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     household_id: uuid.UUID
-    public_token: str = Field(min_length=10, max_length=256)
+
+
+class PlaidExchangeRequest(PlaidSandboxRequest):
+    public_token: str = Field(min_length=10, max_length=256, repr=False)
+    link_session_id: str | None = Field(default=None, max_length=128, repr=False)
 
 
 class ConnectionResponse(BaseModel):

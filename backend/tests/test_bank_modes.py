@@ -103,61 +103,51 @@ async def test_flinks_flow_and_reconnect(client, register_payload, monkeypatch):
     assert (await client.post(f"/v1/connections/{connection}/sync", headers=headers)).status_code == 200
 
 
-async def test_plaid_link_exchange_pagination_and_reauth(monkeypatch):
+async def test_plaid_transport_and_reauth(monkeypatch, caplog):
     settings = get_settings()
-    monkeypatch.setattr(settings, "plaid_client_id", "fixture")
-    monkeypatch.setattr(settings, "plaid_secret", "fixture")
-    renew = False
+    monkeypatch.setattr(settings, "plaid_client_id", "synthetic-client")
+    monkeypatch.setattr(settings, "plaid_secret", "synthetic-secret")
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://api.example.org")
+    webhook = "https://api.example.org/v1/connections/plaid/webhook"
+    assert settings.plaid_callback() == webhook
 
     def reply(request):
         assert request.url.host == "sandbox.plaid.com"
+        assert request.headers["PLAID-CLIENT-ID"] == "synthetic-client"
+        assert request.headers["PLAID-SECRET"] == "synthetic-secret"
         body = json.loads(request.content)
+        assert "client_id" not in body and "secret" not in body
         if request.url.path == "/link/token/create":
-            assert ("access_token" in body) != ("products" in body)
+            assert body["country_codes"] == ["CA"]
+            if "access_token" in body:
+                assert {"webhook", "products", "transactions"}.isdisjoint(body)
+            else:
+                assert body["webhook"] == webhook
+                assert body["products"] == ["transactions"]
+                assert body["transactions"]["days_requested"] == 365
             return httpx.Response(200, json={"link_token": "local"})
-        if request.url.path == "/item/public_token/exchange":
-            return httpx.Response(200, json={"access_token": "local-account"})
-        if renew:
-            return httpx.Response(400, json={"error_code": "ITEM_LOGIN_REQUIRED"})
-        if request.url.path == "/item/get":
-            return httpx.Response(200, json={"item": {}})
-        if request.url.path == "/accounts/get":
-            return httpx.Response(
-                200,
-                json={
-                    "accounts": [
-                        {
-                            "account_id": "fixture",
-                            "balances": {"current": 12, "iso_currency_code": "USD"},
-                        }
-                    ]
-                },
-            )
-        assert request.url.path == "/transactions/get"
-        offset = body["options"]["offset"]
-        return httpx.Response(
-            200,
-            json={
-                "transactions": [
-                    {
-                        "transaction_id": "t" + str(offset),
-                        "date": "2025-04-11",
-                        "account_id": "fixture",
-                        "amount": 1 + offset,
-                    }
-                ],
-                "total_transactions": 2,
-            },
-        )
+        if request.url.path == "/sandbox/public_token/create":
+            assert body["institution_id"] == "ins_43"
+            assert body["initial_products"] == ["transactions"]
+            assert body["options"]["webhook"] == webhook
+            return httpx.Response(200, json={"public_token": "local-public"})
+        return httpx.Response(400, json={
+            "error_code": "INVALID_API_KEYS", "error_message": "synthetic-secret",
+            "request_id": "unknown synthetic-secret",
+        })
 
     transport(monkeypatch, reply)
     provider = PlaidProvider()
     assert await provider.create_link_token(client_user_id="user") == "local"
-    account = await provider.exchange_public_token("local")
-    data = await provider.fetch_snapshot(account)
-    assert [t.amount for t in data.accounts[0].transactions] == [-1, -2]
-    renew = True
+    assert await provider.create_link_token(client_user_id="user", access_token="local") == "local"
+    assert await provider.create_canadian_sample() == "local-public"
     with pytest.raises(ProviderError) as caught:
-        await provider.fetch_snapshot(account)
-    assert caught.value.code == "ITEM_LOGIN_REQUIRED"
-    assert await provider.create_link_token(client_user_id="user", access_token=account) == "local"
+        await provider.exchange_public_token("local-public")
+    assert caught.value.code == "INVALID_API_KEYS" and "INVALID_API_KEYS" in caplog.text
+    assert "synthetic-secret" not in caplog.text + str(caught.value)
+    monkeypatch.setattr(settings, "plaid_products", "transactions,auth")
+    with pytest.raises(ProviderError):
+        await provider.create_link_token(client_user_id="user")
+    monkeypatch.setattr(settings, "plaid_env", "production")
+    with pytest.raises(ProviderError):
+        await provider.create_canadian_sample()

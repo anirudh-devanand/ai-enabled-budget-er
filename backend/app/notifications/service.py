@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connections.models import BankConnection
@@ -48,7 +48,10 @@ async def sync_all_connections(
     ids = await db.scalars(
         select(BankConnection.id)
         .where(
-            BankConnection.status.in_(["active", "error"]),
+            or_(
+                BankConnection.status.in_(["active", "error"]),
+                and_(BankConnection.provider == "plaid", BankConnection.status == "pending"),
+            ),
             BankConnection.provider != "csv",
         )
         .order_by(BankConnection.created_at)
@@ -60,6 +63,10 @@ async def sync_all_connections(
             continue
         try:
             await sync_connection(db, connection, provider)
+            if connection.status != "active":
+                # No completion notification for a partial import or a bank
+                # awaiting renewed permission.
+                continue
             members = (
                 await db.execute(
                     select(HouseholdMember).where(
@@ -82,7 +89,7 @@ async def sync_all_connections(
             fail += 1
             await db.rollback()
             connection = await db.get(BankConnection, connection_id)
-            if connection:
+            if connection and connection.status not in {"reauth", "disconnected"}:
                 connection.status = "error"
                 await db.commit()
     return {"synced": ok, "failed": fail}

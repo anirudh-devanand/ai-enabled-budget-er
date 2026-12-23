@@ -17,7 +17,11 @@ async def net_worth(db: AsyncSession, household_id: uuid.UUID, currency: str = "
     result = await db.execute(
         select(Account, BankConnection)
         .join(BankConnection, BankConnection.id == Account.connection_id)
-        .where(BankConnection.household_id == household_id, Account.hidden.is_(False))
+        .where(
+            BankConnection.household_id == household_id,
+            BankConnection.status != "disconnected",
+            Account.hidden.is_(False),
+        )
         .order_by(Account.created_at)
     )
     totals: dict[str, Decimal | None] = {}

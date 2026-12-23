@@ -75,7 +75,7 @@ export interface ConnectionResponse {
   household_id: string;
   provider: string;
   institution_name: string | null;
-  status: "pending" | "active" | "error";
+  status: "pending" | "active" | "error" | "reauth" | "disconnected";
   last_synced_at: string | null;
   created_at: string;
 }

@@ -1632,6 +1632,30 @@ textarea:-webkit-autofill:focus {
   margin-top: 0;
 }
 
+.plaid-sandbox,
+.plaid-recovery,
+.bank-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.plaid-sandbox {
+  border-top: 1px solid var(--border);
+  margin-top: 24px;
+  padding-top: 22px;
+}
+
+.plaid-sandbox > div {
+  flex: 1 1 220px;
+}
+
+.plaid-sandbox .sub {
+  margin: 6px 0 0;
+  line-height: 1.5;
+}
+
 .stack {
   display: flex;
   flex-direction: column;
@@ -1707,9 +1731,44 @@ textarea:-webkit-autofill:focus {
 
 .bank-row-meta .name {
   font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+}
+
+#connections {
+  scroll-margin-top: 96px;
+}
+
+.bank-notice {
+  padding: 18px;
+  margin: 0;
+}
+
+.bank-actions {
+  gap: 8px;
+}
+
+.bank-guidance {
+  grid-column: 2 / -1;
+  margin: 0;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.bank-guidance:empty {
+  display: none;
+}
+
+@media (max-width: 880px) {
+  .bank-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .bank-actions, .bank-guidance {
+    grid-column: 1 / -1;
+  }
+  .bank-actions .btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
 }
 
 .bank-row-meta .sub {

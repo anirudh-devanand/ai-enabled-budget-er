@@ -315,9 +315,11 @@ async def test_plaid_link_exchange_paginated_refresh_and_reauth(client, househol
             assert ("access_token" in body) != ("products" in body)
             return {"link_token": "sample-link"}
         if path == "/item/public_token/exchange":
-            return {"access_token": "access-test"}
+            return {"access_token": "access-sandbox-test", "item_id": "item-fixture"}
         if path == "/item/get":
-            return {"item": {}}
+            return {"item": {"item_id": "item-fixture", "institution_id": "ins_fixture"}}
+        if path == "/institutions/get_by_id":
+            return {"institution": {"name": "Sample Bank", "country_codes": ["CA"]}}
         if path == "/accounts/get":
             return {"accounts": [
                 {"account_id": "credit", "type": "credit", "name": "Card",
@@ -325,12 +327,20 @@ async def test_plaid_link_exchange_paginated_refresh_and_reauth(client, househol
                 {"account_id": "bank", "type": "depository", "name": "Bank",
                  "balances": {"current": 100, "iso_currency_code": "USD"}},
             ]}
-        assert path == "/transactions/get"
-        offset = body["options"]["offset"]
-        return {"total_transactions": 2, "transactions": [
-            {"account_id": "credit", "transaction_id": str(offset), "name": "Coffee",
-             "amount": 5, "date": date.today().isoformat(), "pending": offset == 0}
-        ]}
+        assert path == "/transactions/sync"
+        cursor = body.get("cursor")
+        assert cursor in (None, "first-page", "done")
+        return {
+            "next_cursor": "first-page" if cursor is None else "done",
+            "has_more": cursor is None,
+            "transactions_update_status": "HISTORICAL_UPDATE_COMPLETE",
+            "added": [] if cursor == "done" else [
+                {"account_id": "credit", "transaction_id": "posted" if cursor else "pending",
+                 "name": "Coffee", "amount": 5, "date": date.today().isoformat(),
+                 "pending": cursor is None}
+            ],
+            "removed": [], "modified": [],
+        }
 
     monkeypatch.setattr(PlaidProvider, "_post", fake_post)
     headers, hh = household
@@ -338,7 +348,7 @@ async def test_plaid_link_exchange_paginated_refresh_and_reauth(client, househol
     params = {"household_id": hh}
     link = await client.post(f"{base}/link-token", headers=headers, json=params)
     assert link.json()["update_mode"] is False
-    result = await client.post(base, headers=headers, json={**params, "public_token": "public-fixture"})
+    result = await client.post(base, headers=headers, json={**params, "public_token": "public-sandbox-fixture"})
     assert result.status_code == 201
     connection = result.json()["id"]
     link = await client.post(f"{base}/link-token", headers=headers,
@@ -346,7 +356,7 @@ async def test_plaid_link_exchange_paginated_refresh_and_reauth(client, househol
     assert link.json()["update_mode"] is True
     updated = await client.post(f"{base}/{connection}/reauth-complete", headers=headers)
     assert updated.status_code == 200
-    assert calls.count("/transactions/get") == 4
+    assert calls.count("/transactions/sync") == 3
     txns = await client.get("/v1/connections/transactions", headers=headers, params=params)
     txn, = txns.json()["items"]
     assert txn["amount"] == "-5.00" and txn["currency"] == "USD"

@@ -67,10 +67,11 @@ class Settings(BaseSettings):
     # Exact Render names: WONEY_PLAID_* (LEDGER_PLAID_* still accepted via alias).
     plaid_client_id: str | None = None
     plaid_secret: str | None = None
-    plaid_env: str = "sandbox"  # sandbox | development | production
+    plaid_env: str = "sandbox"  # sandbox | production
     plaid_products: str = "transactions"
     plaid_country_codes: str = "CA"
     plaid_days_of_transactions: int = 365
+    plaid_webhook_url: str | None = None
 
     # SnapTrade (brokerages: Wealthsimple, IBKR, …). Commercial API key.
     snaptrade_client_id: str | None = None
@@ -108,6 +109,7 @@ class Settings(BaseSettings):
     @field_validator(
         "plaid_client_id",
         "plaid_secret",
+        "plaid_webhook_url",
         "snaptrade_client_id",
         "snaptrade_consumer_key",
         "google_oauth_client_id",
@@ -169,10 +171,25 @@ class Settings(BaseSettings):
             return "disabled"
         return "test" if url.startswith("https://toolbox-") else "live"
 
+    @field_validator("plaid_env", mode="before")
+    @classmethod
+    def normalize_plaid_environment(cls, value: str) -> str:
+        return value.strip().lower()
+
+    def plaid_callback(self) -> str | None:
+        # Only operator-configured origins, never an incoming Host header.
+        origin = os.environ.get("RENDER_EXTERNAL_URL", "").rstrip("/")
+        callback = self.plaid_webhook_url or (
+            f"{origin}/v1/connections/plaid/webhook" if origin else None
+        )
+        if callback and re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]+)?/v1/connections/plaid/webhook", callback):
+            return callback
+        return None
+
     @property
     def plaid_mode(self) -> str:
         if self.plaid_client_id and self.plaid_secret:
-            return {"sandbox": "test", "development": "live", "production": "live"}.get(
+            return {"sandbox": "test", "production": "live"}.get(
                 self.plaid_env.strip().lower(), "disabled"
             )
         return "disabled"

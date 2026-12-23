@@ -449,11 +449,33 @@ export class WoneyClient {
     );
   }
 
-  createPlaidConnection(householdId: string, publicToken: string) {
+  createPlaidConnection(householdId: string, publicToken: string, linkSessionId?: string) {
     return this.request<ConnectionResponse>(
       "POST",
       "/v1/connections/plaid",
-      { household_id: householdId, public_token: publicToken },
+      {
+        household_id: householdId,
+        public_token: publicToken,
+        ...(linkSessionId ? { link_session_id: linkSessionId } : {}),
+      },
+      { auth: true },
+    );
+  }
+
+  createPlaidSandboxConnection(householdId: string) {
+    return this.request<ConnectionResponse>(
+      "POST",
+      "/v1/connections/plaid/sandbox",
+      { household_id: householdId },
+      { auth: true },
+    );
+  }
+
+  disconnectPlaid(connectionId: string) {
+    return this.request<ConnectionResponse>(
+      "POST",
+      `/v1/connections/plaid/${encodeURIComponent(connectionId)}/disconnect`,
+      undefined,
       { auth: true },
     );
   }

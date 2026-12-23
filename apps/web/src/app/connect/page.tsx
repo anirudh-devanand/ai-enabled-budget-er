@@ -6,6 +6,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { DocumentUpload } from "@/components/DocumentUpload";
 import FlinksConnect from "@/components/FlinksConnect";
+import { PlaidConnect } from "@/components/PlaidConnect";
 import type { BankStatus } from "@woney/api-client";
 import { AnimatedToast } from "@/components/AnimatedToast";
 import { Segmented } from "@/components/Segmented";
@@ -18,53 +19,7 @@ import { isUnauthorized, userFacingError } from "@/lib/errors";
 const EASE = [0.22, 1, 0.36, 1] as const;
 
 type Tab = "flinks" | "plaid" | "brokerages" | "csv" | "demo";
-type Status = "idle" | "ready" | "syncing" | "error";
-
-declare global {
-  interface Window {
-    Plaid?: {
-      create: (config: {
-        token: string;
-        onSuccess: (publicToken: string) => void;
-        onExit?: (err: unknown) => void;
-      }) => { open: () => void };
-    };
-  }
-}
-
-let plaidScript: Promise<void> | undefined;
-function loadPlaidScript(): Promise<void> {
-  if (window.Plaid) return Promise.resolve();
-  if (plaidScript) return plaidScript;
-  plaidScript = new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    const fail = () => {
-      clearTimeout(timer);
-      script.remove();
-      plaidScript = undefined;
-      reject(new Error("Plaid Link script failed to load"));
-    };
-    const timer = setTimeout(fail, 15000);
-    script.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js";
-    script.async = true;
-    script.onload = () => {
-      clearTimeout(timer);
-      if (window.Plaid) resolve();
-      else fail();
-    };
-    script.onerror = fail;
-    document.body.appendChild(script);
-  });
-  return plaidScript;
-}
-
-function formatPlaidStartError(err: unknown): string {
-  if (err instanceof Error && /plaid link script/i.test(err.message)) {
-    return "Could not load the bank connection screen. Check your connection and try again.";
-  }
-  return userFacingError(err, "Could not start bank connection. Please try again.");
-}
-
+type Status = "idle" | "syncing" | "error";
 function ConnectInner() {
   const router = useRouter();
   const params = useSearchParams();
@@ -73,7 +28,7 @@ function ConnectInner() {
   const [householdId, setHouseholdId] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [banks, setBanks] = useState<BankStatus>();
-  const [uploading, setUploading] = useState(false);
+  const [methodBusy, setMethodBusy] = useState(false);
   const reconnectId = params.get("reconnect");
   const snaptradeReturn = params.get("snaptrade");
   const snaptradeConnectionId = params.get("connection_id") || params.get("authorization_id");
@@ -91,8 +46,6 @@ function ConnectInner() {
   );
   const [status, setStatus] = useState<Status>("idle");
   const [error, setError] = useState<string | null>(null);
-  const [linkToken, setLinkToken] = useState<string | null>(null);
-  const [updateMode, setUpdateMode] = useState(false);
   const [mfaEnabled, setMfaEnabled] = useState<boolean | null>(null);
   const submitted = useRef(false);
   const snaptradeDone = useRef(false);
@@ -129,7 +82,6 @@ function ConnectInner() {
   useEffect(() => {
     if (!householdId) return;
     let cancelled = false;
-    setLinkToken(null);
     setStatus("idle");
     setError(null);
     (async () => {
@@ -175,18 +127,6 @@ function ConnectInner() {
         const health = await api.getBankStatus();
         if (cancelled) return;
         setBanks(health);
-        if (tab !== "plaid" || !health.plaid_mode || health.plaid_mode === "disabled") return;
-        await loadPlaidScript();
-        if (cancelled) return;
-        const { link_token, update_mode } = await api.createPlaidLinkToken(
-          householdId,
-          reconnectId || undefined,
-        );
-        if (!cancelled) {
-          setLinkToken(link_token);
-          setUpdateMode(Boolean(update_mode || reconnectId));
-          setStatus("ready");
-        }
       } catch (err) {
         if (!cancelled) {
           if (isUnauthorized(err)) {
@@ -198,7 +138,7 @@ function ConnectInner() {
           setError(
             snaptradeConnectionId
               ? userFacingError(err, "Could not finish brokerage connection. Please try again.")
-              : formatPlaidStartError(err),
+              : userFacingError(err, "Could not start bank connection. Please try again."),
           );
         }
       }
@@ -229,39 +169,6 @@ function ConnectInner() {
     },
     [householdId],
   );
-
-  const openPlaid = useCallback(() => {
-    if (!householdId || !linkToken || !window.Plaid || submitted.current) return;
-    const handler = window.Plaid.create({
-      token: linkToken,
-      onSuccess: async (publicToken) => {
-        if (submitted.current) return;
-        submitted.current = true;
-        setStatus("syncing");
-        setError(null);
-        try {
-          if (updateMode && reconnectId) {
-            // Update mode restores the existing Item — no new public_token exchange.
-            await api.completePlaidReauth(reconnectId);
-          } else {
-            await api.createPlaidConnection(householdId, publicToken);
-          }
-          router.replace("/dashboard");
-        } catch (err) {
-          submitted.current = false;
-          setStatus("error");
-          setError(userFacingError(err, "Could not connect your bank. Please try again."));
-        }
-      },
-      onExit: (err) => {
-        if (err) {
-          setStatus("error");
-          setError("Bank link was closed before finishing.");
-        }
-      },
-    });
-    handler.open();
-  }, [householdId, linkToken, router, updateMode, reconnectId]);
 
   async function onDemo() {
     if (!householdId || submitted.current) return;
@@ -308,15 +215,15 @@ function ConnectInner() {
     <AppShell householdId={householdId}>
       <div className="page-header">
         <div>
-          <h1>{updateMode ? "Reconnect your bank" : "Link accounts"}</h1>
+          <h1>{reconnectId ? "Reconnect your bank" : "Link accounts"}</h1>
           <p>
-            {updateMode
-              ? "Your bank needs a fresh login (password, MFA, or security check). Sign in with your provider to restore sync."
+            {reconnectId
+              ? "Sign in with your bank to restore your existing connection."
               : "Link a bank or brokerage, or upload a PDF or CSV statement."}
           </p>
         </div>
         <div className="page-actions">
-          <button type="button" className="btn btn-ghost" onClick={() => router.push("/dashboard")}>
+          <button type="button" className="btn btn-ghost" disabled={methodBusy} onClick={() => router.push("/dashboard")}>
             Cancel
           </button>
         </div>
@@ -329,7 +236,10 @@ function ConnectInner() {
             layoutId="connect-method-pill"
             value={tab}
             onChange={(next) => {
-              if (status !== "syncing" && !reconnectId && !uploading) setTab(next);
+              if (status !== "syncing" && !reconnectId && !methodBusy && next !== tab) {
+                setBanks(undefined);
+                setTab(next);
+              }
             }}
             options={[
               { value: "plaid", label: "Plaid" },
@@ -362,7 +272,7 @@ function ConnectInner() {
               transition={{ duration: reduceMotion ? 0 : 0.2, ease: EASE }}
             >
               {error}{" "}
-              {((!linkToken && (tab === "plaid" || tab === "flinks")) || mfaEnabled === null) && (
+              {(tab === "plaid" || tab === "flinks" || mfaEnabled === null) && (
                 <button className="btn btn-ghost" onClick={() => setAttempt((n) => n + 1)}>
                   Try again
                 </button>
@@ -393,48 +303,34 @@ function ConnectInner() {
                 transition={{ duration: reduceMotion ? 0 : 0.22, ease: EASE }}
               >
                 <h2>Secure bank link</h2>
-                <p className="sub">
-                  {banks?.plaid_mode === "live"
-                    ? "Select your bank and authorize access in Plaid."
-                    : banks?.plaid_mode === "test"
-                      ? "Test mode. Use Plaid test credentials only."
-                      : banks
-                        ? "Plaid is unavailable. You can still upload a statement."
-                        : "Checking Plaid availability…"}
-                </p>
                 {mfaEnabled === false ? (
                   <div>
                     <p className="error" style={{ marginTop: 0 }}>
-                      Enable multi-factor authentication before linking a live bank.
+                      Enable multi-factor authentication before linking a bank.
                     </p>
                     <Link href="/account#security" className="btn btn-primary">
                       Open Account security
                     </Link>
                   </div>
-                ) : banks && (!banks.plaid_mode || banks.plaid_mode === "disabled") ? (
-                  <button className="btn btn-primary" onClick={() => setTab("csv")}>
-                    Upload documents
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    disabled={!linkToken || status === "syncing"}
-                    onClick={openPlaid}
-                  >
-                    {linkToken
-                      ? updateMode
-                        ? "Reconnect with Plaid"
-                        : "Open Plaid Link"
-                      : status === "error"
-                        ? "Link unavailable"
-                        : "Preparing Link…"}
-                  </button>
-                )}
-                {updateMode && (
-                  <p className="muted" style={{ marginTop: 12 }}>
-                    This updates your existing connection — it won’t create a duplicate bank link.
+                ) : !banks ? (
+                  <p className="sub" role="status">
+                    {status === "error" ? "Plaid is unavailable." : "Checking Plaid availability…"}
                   </p>
+                ) : banks.plaid_mode === "live" || banks.plaid_mode === "test" ? (
+                  <PlaidConnect
+                    key={`${householdId}:${reconnectId}:${banks.plaid_mode}`}
+                    householdId={householdId}
+                    reconnectId={reconnectId}
+                    sandbox={banks.plaid_mode === "test"}
+                    onBusy={setMethodBusy}
+                  />
+                ) : (
+                  <>
+                    <p className="sub">Plaid is unavailable. You can still upload a statement.</p>
+                    <button className="btn btn-primary" onClick={() => setTab("csv")}>
+                      Upload documents
+                    </button>
+                  </>
                 )}
               </motion.section>
             )
@@ -528,7 +424,7 @@ function ConnectInner() {
               ) : tab === "csv" ? (
                 <DocumentUpload
                   householdId={householdId}
-                  onBusy={setUploading}
+                  onBusy={setMethodBusy}
                   onDone={() => router.replace("/dashboard")}
                 />
               ) : banks ? (

@@ -2,7 +2,9 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Numeric, String, Text, UniqueConstraint, Uuid
+from sqlalchemy import (
+    Boolean, Date, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint, Uuid, text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -11,6 +13,15 @@ from app.users.models import utcnow
 
 class BankConnection(Base):
     __tablename__ = "bank_connections"
+    __table_args__ = (
+        Index("uq_bank_connections_plaid_item", "plaid_item_id", unique=True),
+        Index(
+            "uq_bank_connections_plaid_institution",
+            "household_id", "plaid_env", "plaid_institution_id", unique=True,
+            postgresql_where=text("status <> 'disconnected'"),
+            sqlite_where=text("status <> 'disconnected'"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     household_id: Mapped[uuid.UUID] = mapped_column(
@@ -20,7 +31,12 @@ class BankConnection(Base):
     # Aggregator credential reference (Flinks/Plaid/SnapTrade), encrypted at rest.
     login_id_encrypted: Mapped[str] = mapped_column(Text)
     institution_name: Mapped[str | None] = mapped_column(String(120), default=None)
-    status: Mapped[str] = mapped_column(String(20), default="pending")  # pending|active|error
+    status: Mapped[str] = mapped_column(String(20), default="pending")
+    # Server-only Plaid Item metadata. Opaque sync cursors are encrypted at rest.
+    plaid_item_id: Mapped[str | None] = mapped_column(Text)
+    plaid_env: Mapped[str | None] = mapped_column(String(16))
+    plaid_institution_id: Mapped[str | None] = mapped_column(Text)
+    plaid_cursor: Mapped[str | None] = mapped_column(Text)
     last_synced_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None
     )

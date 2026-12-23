@@ -2,10 +2,12 @@ import uuid
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.connections import plaid_sync
 from app.connections.models import Account, BankConnection, Holding, Transaction
+from app.connections.plaid import PlaidProvider
 from app.connections.provider import BankProvider, ProviderError, ProviderHolding, ProviderSnapshot
 from app.core.security import decrypt_field, decrypt_secret, encrypt_field, encrypt_secret
 from app.enrichment.service import enrich_transactions
@@ -77,12 +79,18 @@ async def create_connection(
     *,
     provider: str = "flinks",
     institution_name: str | None = None,
+    plaid_item_id: str | None = None,
+    plaid_env: str | None = None,
+    plaid_institution_id: str | None = None,
 ) -> BankConnection:
     connection = BankConnection(
         household_id=household_id,
         provider=provider,
         login_id_encrypted=encrypt_secret(login_id),
         institution_name=institution_name,
+        plaid_item_id=plaid_item_id,
+        plaid_env=plaid_env,
+        plaid_institution_id=plaid_institution_id,
     )
     db.add(connection)
     await db.commit()
@@ -90,24 +98,74 @@ async def create_connection(
     return connection
 
 
+async def mark_plaid_disconnected(db: AsyncSession, connection: BankConnection) -> BankConnection:
+    """Retain local history after removal or revocation, never reusable access."""
+    await db.refresh(connection, with_for_update=True)
+    if connection.provider != "plaid":
+        raise ProviderError("This bank does not use Plaid.")
+    connection.login_id_encrypted = encrypt_secret("")
+    connection.plaid_cursor = None
+    connection.status = "disconnected"
+    await db.execute(
+        update(Account).where(Account.connection_id == connection.id).values(balance_verified=False)
+    )
+    await db.commit()
+    await db.refresh(connection)
+    return connection
+
+
 async def sync_connection(
-    db: AsyncSession, connection: BankConnection, provider: BankProvider
+    db: AsyncSession, connection: BankConnection, provider: BankProvider | PlaidProvider,
+    *, plaid_warning_iat: int | None = None,
 ) -> BankConnection:
+    is_plaid = connection.provider == "plaid"
+    if is_plaid:
+        # Serialize the webhook, link and manual refresh paths per Item. Refresh
+        # even a loaded ORM object to read the cursor committed by the last worker.
+        await db.refresh(connection, with_for_update=True)
+    if connection.status == "disconnected":
+        raise ProviderError("This bank is disconnected.")
+    delta = None
     try:
-        snapshot = await provider.fetch_snapshot(decrypt_secret(connection.login_id_encrypted))
+        if is_plaid:
+            plaid = provider if isinstance(provider, PlaidProvider) else PlaidProvider()
+            delta = await plaid_sync.fetch_delta(connection, plaid)
+            # Some migration warnings have no consent_expiration_time on the
+            # Item. Ignore a stale signed warning after a more recent repair.
+            previous = connection.last_synced_at
+            if plaid_warning_iat is not None and (
+                connection.status == "reauth" or previous is None
+                or int(previous.replace(tzinfo=UTC).timestamp()) <= plaid_warning_iat
+            ):
+                delta.status = "reauth"
+            snapshot = delta.snapshot
+        else:
+            snapshot = await provider.fetch_snapshot(decrypt_secret(connection.login_id_encrypted))
         # If account writes or enrichment fail, discard the entire batch
         # without expiring the other connections awaiting sync in this session.
         async with db.begin_nested():
-            new_transactions = await _apply_snapshot(db, connection, snapshot)
-            await enrich_transactions(db, connection.household_id, new_transactions)
+            new_transactions = await _apply_snapshot(db, connection, snapshot, delta=delta)
+            if delta is None or len(new_transactions) <= 500:
+                await enrich_transactions(db, connection.household_id, new_transactions)
+            else:
+                for offset in range(0, len(new_transactions), 500):
+                    await enrich_transactions(
+                        db, connection.household_id, new_transactions[offset:offset + 500]
+                    )
     except Exception as exc:
-        connection.status = "error"
+        code = exc.code if isinstance(exc, ProviderError) else None
+        if is_plaid and code == "PRODUCT_NOT_READY":
+            connection.status = "pending"
+            await db.commit()
+            return connection
+        connection.status = "reauth" if is_plaid and code == "ITEM_LOGIN_REQUIRED" else "error"
         await db.commit()
+        await db.refresh(connection)
         if isinstance(exc, ProviderError):
             raise
         raise ProviderError("Could not refresh this connection. Try syncing again.") from exc
     connection.institution_name = snapshot.institution_name
-    connection.status = "active"
+    connection.status = delta.status if delta else "active"
     connection.last_synced_at = datetime.now(UTC)
     await db.commit()
     await db.refresh(connection)
@@ -115,7 +173,8 @@ async def sync_connection(
 
 
 async def _apply_snapshot(
-    db: AsyncSession, connection: BankConnection, snapshot: ProviderSnapshot
+    db: AsyncSession, connection: BankConnection, snapshot: ProviderSnapshot,
+    *, delta: plaid_sync.PlaidDelta | None = None,
 ) -> list[Transaction]:
     new_transactions: list[Transaction] = []
     existing_accounts = {
@@ -147,6 +206,10 @@ async def _apply_snapshot(
             account.balance_verified = True
             account.currency = provider_account.currency
 
+        if delta is not None:
+            # Plaid removals are Item-scoped. Apply changes once all account
+            # rows exist, including accounts first seen in this update.
+            continue
         existing_ids = {
             row
             for row in (
@@ -181,6 +244,8 @@ async def _apply_snapshot(
         for missing in existing_accounts.values():
             missing.balance_verified = False
     await db.flush()
+    if delta is not None:
+        return await plaid_sync.apply_delta(db, connection, delta)
     return new_transactions
 
 
@@ -322,12 +387,15 @@ async def sync_user_connections(
     ok = fail = skipped = 0
     reauth_required: list[dict] = []
     for connection in connections:
-        if connection.provider == "csv":
+        if connection.provider == "csv" or connection.status == "disconnected":
             skipped += 1
             continue
         try:
             await sync_connection(db, connection, provider)
-            ok += 1
+            if connection.status == "active":
+                ok += 1
+            else:
+                skipped += 1
         except ProviderError as exc:
             fail += 1
             if exc.code in {"ITEM_LOGIN_REQUIRED", "FLINKS_LOGIN_REQUIRED"}:
@@ -459,7 +527,7 @@ async def update_account(
 
 
 def reported_balance(account: Account, bank: BankConnection) -> Decimal | None:
-    if bank.provider == "csv":
+    if bank.provider == "csv" or bank.status == "disconnected":
         return None
     if not account.balance_verified and bank.provider != "demo":
         return None

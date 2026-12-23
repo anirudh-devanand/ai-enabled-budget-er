@@ -9,6 +9,7 @@ from app.account.router import router as account_router
 from app.assistant.router import router as assistant_router
 from app.auth.router import router as auth_router
 from app.budgets.router import router as budgets_router
+from app.connections.plaid_webhooks import router as plaid_webhook_router
 from app.connections.router import router as connections_router
 from app.core.config import get_settings
 from app.core.database import get_engine
@@ -53,6 +54,7 @@ app.include_router(auth_router)
 app.include_router(users_router)
 app.include_router(account_router)
 app.include_router(households_router)
+app.include_router(plaid_webhook_router)
 app.include_router(connections_router)
 app.include_router(categories_router)
 app.include_router(transactions_router)
@@ -99,8 +101,8 @@ async def healthz() -> dict:
             async with get_engine().connect() as conn:
                 if conn.dialect.name == "postgresql":
                     await conn.execute(text(
-                        "SELECT a.balance_verified, u.ai_enabled, c.household_id, m.updated_at "
-                        "FROM accounts a, users u, categories c, conversations m LIMIT 0"
+                        "SELECT a.balance_verified, u.ai_enabled, c.household_id, m.updated_at, b.plaid_cursor "
+                        "FROM accounts a, users u, categories c, conversations m, bank_connections b LIMIT 0"
                     ))
                 else:
                     await conn.execute(text("SELECT 1"))

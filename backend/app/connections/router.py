@@ -4,6 +4,8 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.security_events import record_security_event
@@ -12,7 +14,8 @@ from app.connections import snaptrade as snaptrade_mod
 from app.connections.demo_seed import DemoSeedProvider
 from app.connections.flinks import FlinksProvider
 from app.connections.models import BankConnection
-from app.connections.plaid import PlaidProvider
+from app.connections.plaid import TEST_BANK_NAME, TEST_INSTITUTION, PlaidProvider, public_reason
+from app.connections.plaid_sync import access_token_for
 from app.connections.provider import BankProvider, ProviderError, ProviderSnapshot
 from app.connections.schemas import (
     AccountDetailResponse,
@@ -28,6 +31,7 @@ from app.connections.schemas import (
     PlaidExchangeRequest,
     PlaidLinkTokenRequest,
     PlaidLinkTokenResponse,
+    PlaidSandboxRequest,
     SnapTradeCompleteRequest,
     SnapTradePortalRequest,
     SnapTradePortalResponse,
@@ -37,6 +41,7 @@ from app.connections.schemas import (
 )
 from app.connections.snaptrade import SnapTradeProvider
 from app.connections.statement_upload import read_upload
+from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.enrichment.normalize import prettify_descriptor
@@ -53,15 +58,13 @@ class CompositeBankProvider:
     def __init__(self) -> None:
         self._flinks = FlinksProvider()
         self._demo = DemoSeedProvider()
-        self._plaid = PlaidProvider()
         self._snaptrade = SnapTradeProvider()
 
     async def fetch_snapshot(self, login_id: str) -> ProviderSnapshot:
         if login_id.startswith("demo-seed:"):
             return await self._demo.fetch_snapshot(login_id)
         if login_id.startswith(("access-", "plaid:")):
-            token = login_id.removeprefix("plaid:")
-            return await self._plaid.fetch_snapshot(token)
+            raise ProviderError("Plaid requires an Item sync.")
         if login_id.startswith("snaptrade:"):
             return await self._snaptrade.fetch_snapshot(login_id)
         if login_id.startswith("csv:"):
@@ -135,8 +138,9 @@ def _tx_responses(items, enrichments, merchants, categories) -> list[Transaction
 
 @router.post("/plaid/link-token", response_model=PlaidLinkTokenResponse)
 async def create_plaid_link_token(
-    body: PlaidLinkTokenRequest, user: CurrentUser, db: DbDep, request: Request
+    body: PlaidLinkTokenRequest, user: CurrentUser, db: DbDep, request: Request, response: Response
 ):
+    response.headers["Cache-Control"] = "private, no-store"
     await _require_mfa_enabled(user, db, request)
     await _require_membership(db, user, body.household_id)
     await _require_owner(db, user, body.household_id)
@@ -151,9 +155,10 @@ async def create_plaid_link_token(
                 status.HTTP_400_BAD_REQUEST,
                 "Only Plaid connections can be reconnected with Link update mode",
             )
-        from app.core.security import decrypt_secret
-
-        access_token = decrypt_secret(connection.login_id_encrypted).removeprefix("plaid:")
+        try:
+            access_token = access_token_for(connection)
+        except ProviderError:
+            raise HTTPException(409, "plaid_incompatible") from None
         update_mode = True
     try:
         token = await PlaidProvider().create_link_token(
@@ -161,7 +166,7 @@ async def create_plaid_link_token(
             access_token=access_token,
         )
     except ProviderError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc)) from exc
+        raise HTTPException(503, public_reason(exc)) from None
     await record_security_event(
         db,
         event_type="plaid_link_token",
@@ -191,8 +196,8 @@ async def complete_plaid_reauth(
     if connection is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
     await _require_owner(db, user, connection.household_id)
-    if connection.provider != "plaid":
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Not a Plaid connection")
+    if connection.provider != "plaid" or connection.status == "disconnected":
+        raise HTTPException(409, "plaid_incompatible")
     try:
         connection = await service.sync_connection(db, connection, provider)
     except ProviderError as exc:
@@ -222,36 +227,142 @@ async def complete_plaid_reauth(
     return connection
 
 
-@router.post("/plaid", response_model=ConnectionResponse, status_code=status.HTTP_201_CREATED)
-async def create_plaid_connection(
-    body: PlaidExchangeRequest,
-    user: CurrentUser,
-    db: DbDep,
-    provider: ProviderDep,
-    request: Request,
-):
+async def _existing_item(db: AsyncSession, item_id: str) -> BankConnection | None:
+    return await db.scalar(select(BankConnection).where(BankConnection.plaid_item_id == item_id))
+
+
+async def _bank_already_linked(db: AsyncSession, household_id: uuid.UUID, institution: str) -> bool:
+    return await db.scalar(select(BankConnection.id).where(
+        BankConnection.household_id == household_id,
+        BankConnection.plaid_env == get_settings().plaid_env,
+        BankConnection.plaid_institution_id == institution,
+        BankConnection.status != "disconnected",
+    )) is not None
+
+
+async def _link_plaid(
+    db: AsyncSession, user: User, household_id: uuid.UUID, request: Request,
+    *, public_token: str | None = None, link_session_id: str | None = None,
+) -> BankConnection:
     await _require_mfa_enabled(user, db, request)
-    await _require_membership(db, user, body.household_id)
-    await _require_owner(db, user, body.household_id)
+    await _require_membership(db, user, household_id)
+    await _require_owner(db, user, household_id)
+    settings = get_settings()
+    sample = public_token is None
+    if sample:
+        if settings.plaid_mode != "test":
+            raise HTTPException(404, "plaid_incompatible")
+        if await _bank_already_linked(db, household_id, TEST_INSTITUTION):
+            raise HTTPException(409, "plaid_duplicate")
+
     plaid = PlaidProvider()
     try:
-        access_token = await plaid.exchange_public_token(body.public_token)
+        item = await plaid.exchange_public_token(
+            public_token or await plaid.create_canadian_sample()
+        )
     except ProviderError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Plaid exchange failed: {exc}") from exc
-    connection = await service.create_connection(
-        db, body.household_id, access_token, provider="plaid"
-    )
+        raise HTTPException(502, public_reason(exc)) from None
+
+    existing = await _existing_item(db, item.item_id)
+    if existing:
+        if existing.household_id == household_id and existing.status != "disconnected":
+            return existing
+        raise HTTPException(409, "plaid_duplicate")
+
     try:
-        connection = await service.sync_connection(db, connection, provider)
-    except ProviderError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Bank sync failed: {exc}") from exc
+        info = await plaid.get_item(item.access_token)
+        institution = info.get("institution_id")
+        if (
+            info.get("item_id") != item.item_id or not isinstance(institution, str)
+            or not institution or (sample and institution != TEST_INSTITUTION)
+        ):
+            raise HTTPException(409, "plaid_incompatible")
+        if await _bank_already_linked(db, household_id, institution):
+            raise HTTPException(409, "plaid_duplicate")
+        name = (TEST_BANK_NAME if institution == TEST_INSTITUTION
+                else await plaid.get_institution_name(institution))
+        connection = await service.create_connection(
+            db, household_id, item.access_token, provider="plaid", institution_name=name,
+            plaid_item_id=item.item_id, plaid_env=settings.plaid_env,
+            plaid_institution_id=institution,
+        )
+    except (ProviderError, HTTPException, IntegrityError) as exc:
+        # A concurrent exchange might already own this exact Item. Revoke
+        # only the redundant upstream Item, never the committed connection.
+        await db.rollback()
+        if not await _existing_item(db, item.item_id):
+            try:
+                await plaid.remove_item(item.access_token)
+            except ProviderError:
+                raise HTTPException(502, "plaid_unavailable") from None
+        if isinstance(exc, HTTPException):
+            raise
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(409, "plaid_duplicate") from None
+        raise HTTPException(502, public_reason(exc)) from None
+
+    # Link succeeded. If history is delayed, surface the saved connection and
+    # let a webhook or Refresh resume the import without creating another Item.
+    try:
+        connection = await service.sync_connection(db, connection, plaid)
+    except ProviderError:
+        await db.refresh(connection)
+    # Non-secret Plaid support reference, never a Link token or arbitrary metadata.
+    meta = {"connection_id": str(connection.id), "provider": "plaid", "sample": sample}
+    if link_session_id:
+        try:
+            meta["link_session_id"] = str(uuid.UUID(link_session_id))
+        except ValueError:
+            pass
     await record_security_event(
-        db,
-        event_type="plaid_connection_created",
-        user_id=user.id,
-        request=request,
-        meta={"connection_id": str(connection.id), "provider": "plaid"},
+        db, event_type="plaid_connection_created", user_id=user.id, request=request,
+        meta=meta,
         commit=True,
+    )
+    return connection
+
+
+@router.post("/plaid", response_model=ConnectionResponse, status_code=201)
+async def create_plaid_connection(
+    body: PlaidExchangeRequest, user: CurrentUser, db: DbDep, request: Request,
+):
+    return await _link_plaid(
+        db, user, body.household_id, request,
+        public_token=body.public_token, link_session_id=body.link_session_id,
+    )
+
+
+@router.post("/plaid/sandbox", response_model=ConnectionResponse, status_code=201)
+async def create_canadian_sample(
+    body: PlaidSandboxRequest, user: CurrentUser, db: DbDep, request: Request,
+):
+    return await _link_plaid(db, user, body.household_id, request)
+
+
+@router.post("/plaid/{connection_id}/disconnect", response_model=ConnectionResponse)
+async def disconnect_plaid(
+    connection_id: uuid.UUID, user: CurrentUser, db: DbDep, request: Request,
+):
+    await _require_mfa_enabled(user, db, request)
+    connection = await service.get_connection_for_user(db, connection_id, user.id)
+    if connection is None or connection.provider != "plaid":
+        raise HTTPException(404, "Connection not found")
+    await _require_owner(db, user, connection.household_id)
+    await db.refresh(connection, with_for_update=True)
+    if connection.status == "disconnected":
+        return connection
+    try:
+        token = access_token_for(connection)
+    except ProviderError:
+        raise HTTPException(409, "plaid_incompatible") from None
+    try:
+        await PlaidProvider().remove_item(token)
+    except ProviderError as exc:
+        raise HTTPException(502, public_reason(exc)) from None
+    connection = await service.mark_plaid_disconnected(db, connection)
+    await record_security_event(
+        db, event_type="plaid_disconnected", user_id=user.id, request=request,
+        meta={"connection_id": str(connection_id)}, commit=True,
     )
     return connection
 
@@ -263,7 +374,6 @@ async def create_snaptrade_portal(
     await _require_mfa_enabled(user, db, request)
     await _require_membership(db, user, body.household_id)
     await _require_owner(db, user, body.household_id)
-    from app.core.config import get_settings
 
     settings = get_settings()
     if not settings.snaptrade_configured:
@@ -318,7 +428,6 @@ async def complete_snaptrade_connection(
     await _require_mfa_enabled(user, db, request)
     await _require_membership(db, user, body.household_id)
     await _require_owner(db, user, body.household_id)
-    from app.core.config import get_settings
 
     if not get_settings().snaptrade_configured:
         raise HTTPException(
@@ -487,8 +596,6 @@ async def create_connection(
     await _require_owner(db, user, body.household_id)
     is_demo = body.login_id.startswith("demo-seed:")
     if not is_demo and isinstance(provider, CompositeBankProvider):
-        from app.core.config import get_settings
-
         if not get_settings().flinks_connect_url:
             raise HTTPException(503, "Flinks is unavailable. Import a statement instead.")
         try:
@@ -557,6 +664,8 @@ async def resync_connection(
     if connection is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
     await _require_owner(db, user, connection.household_id)
+    if connection.status == "disconnected":
+        raise HTTPException(409, "plaid_incompatible")
     if connection.provider == "csv":
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,

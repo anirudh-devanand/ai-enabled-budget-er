@@ -22,6 +22,7 @@ import {
   getApiDetail,
   isUnauthorized,
   parseItemLoginRequired,
+  reconnectPath,
   userFacingError,
 } from "@/lib/errors";
 
@@ -50,6 +51,9 @@ export default function AccountPage() {
   const [householdId, setHouseholdId] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
   const [connections, setConnections] = useState<ConnectionResponse[]>([]);
+  const [bankLoad, setBankLoad] = useState<"loading" | "ready" | "failed">("loading");
+  const [disconnectId, setDisconnectId] = useState<string | null>(null);
+  const [bankError, setBankError] = useState<{ id: string; message: string } | null>(null);
   const [categories, setCategories] = useState<CategoryResponse[]>([]);
   const [icons, setIcons] = useState<string[]>([]);
   const [colors, setColors] = useState<string[]>([]);
@@ -83,14 +87,19 @@ export default function AccountPage() {
     setDisplayName(me.display_name);
     const hid = households[0]?.id ?? null;
     setHouseholdId(hid);
-    if (!hid) return;
+    if (!hid) {
+      setConnections([]);
+      setBankLoad("ready");
+      return;
+    }
 
     try {
       setConnections(await api.listConnections(hid));
-    } catch {
-      setConnections([]);
+      setBankLoad("ready");
+    } catch (err) {
+      if (isUnauthorized(err)) throw err;
+      setBankLoad("failed");
     }
-
     try {
       const [cats, iconOpts] = await Promise.all([
         api.listCategories(hid),
@@ -148,26 +157,42 @@ export default function AccountPage() {
     setTimeout(() => setToast(null), 2500);
   }
 
-  async function syncBank(connectionId: string) {
+  useEffect(() => {
+    if (bankLoad !== "loading" && window.location.hash === "#connections") {
+      document.getElementById("connections")?.scrollIntoView({ block: "start" });
+    }
+  }, [bankLoad]);
+
+  async function updateBank(connectionId: string, disconnect = false) {
+    if (syncingId) return;
     setSyncingId(connectionId);
+    setBankError(null);
     try {
-      await api.syncConnection(connectionId);
-      setToast("Accounts refreshed");
-      await load();
+      const updated = disconnect
+        ? await api.disconnectPlaid(connectionId)
+        : await api.syncConnection(connectionId);
+      setConnections((prev) => prev.map((c) => c.id === connectionId ? updated : c));
+      setDisconnectId(null);
+      setToast(disconnect ? "Bank disconnected" : updated.status === "active" ? "Accounts refreshed" : null);
     } catch (err) {
+      if (isUnauthorized(err)) return router.replace("/login");
       const reauth = parseItemLoginRequired(err);
-      if (reauth) {
+      if (!disconnect && reauth) {
+        setConnections((prev) => prev.map((c) => c.id === connectionId ? { ...c, status: "reauth" } : c));
         promptBankReauth([reauth]);
-        setToast(null);
       } else {
-        setToast(userFacingError(err, "Could not sync that bank. Please try again."));
+        setBankError({
+          id: connectionId,
+          message: disconnect
+            ? "We couldn’t confirm the disconnect. Reload your account to check before trying again."
+            : userFacingError(err, "Couldn’t sync this bank. Please try again."),
+        });
       }
     } finally {
       setSyncingId(null);
       setTimeout(() => setToast(null), 2500);
     }
   }
-
   function resetDeleteForm() {
     setDeleteStep("idle");
     setDeleteChallenge(null);
@@ -529,9 +554,16 @@ export default function AccountPage() {
           )}
         </section>      </div>
 
-      <div className="section-title">Linked banks</div>
+      <div className="section-title" id="connections">Linked banks</div>
       <div className="list-card" style={{ marginBottom: 28, overflow: "hidden" }}>
-        {connections.map((c) => (
+        {bankLoad === "loading" && <p className="bank-notice" role="status">Checking your linked banks…</p>}
+        {bankLoad === "failed" && (
+          <div className="bank-notice" role="alert">
+            We couldn’t check your linked banks.{" "}
+            <button type="button" className="btn btn-ghost" onClick={refreshAccount}>Try again</button>
+          </div>
+        )}
+        {bankLoad === "ready" && connections.map((c) => (
           <div className="bank-row" key={c.id}>
             <BankLogo institutionName={c.institution_name || c.provider} />
             <div className="bank-row-meta">
@@ -539,29 +571,80 @@ export default function AccountPage() {
               <div className="sub">
                 <motion.span
                   key={`${c.id}-${c.status}`}
-                  className={`status-pill${c.status === "error" ? " status-pill--error" : ""}`}
+                  className={`status-pill${c.status === "error" || c.status === "reauth" ? " status-pill--error" : ""}`}
                   initial={reduceMotion ? false : { opacity: 0, scale: 0.92 }}
                   animate={{ opacity: 1, scale: 1 }}
                   transition={{ duration: reduceMotion ? 0 : 0.22, ease: PILL_EASE }}
                 >
-                  {c.status}
+                  {c.status === "reauth" ? "Sign in again" : c.status}
                 </motion.span>
                 <span>{formatSynced(c.last_synced_at)}</span>
                 <span style={{ textTransform: "capitalize" }}>{c.provider}</span>
               </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-ghost"
-              disabled={c.provider === "csv" || syncingId === c.id}
-              title={c.provider === "csv" ? "Uploaded documents can’t re-sync" : "Refresh accounts"}
-              onClick={() => syncBank(c.id)}
-            >
-              {syncingId === c.id ? "Syncing…" : "Sync"}
-            </button>
+            {c.status !== "disconnected" && (
+              <div className="bank-actions">
+                {disconnectId === c.id ? (
+                  <>
+                    <button className="btn btn-ghost" type="button" disabled={!!syncingId}
+                      onClick={() => { setDisconnectId(null); setBankError(null); }}>Cancel</button>
+                    <button className="btn btn-primary" type="button" disabled={!!syncingId}
+                      onClick={() => updateBank(c.id, true)}>
+                      {syncingId === c.id ? "Disconnecting…" : "Confirm disconnect"}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {c.status === "reauth" && c.provider === "plaid" ? (
+                      <Link
+                        className="btn btn-primary"
+                        href={reconnectPath({
+                          connectionId: c.id, householdId: c.household_id,
+                          institutionName: c.institution_name, code: "ITEM_LOGIN_REQUIRED",
+                        })}
+                      >
+                        Reconnect with Plaid
+                      </Link>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        disabled={c.provider === "csv" || !!syncingId}
+                        title={c.provider === "csv" ? "Uploaded documents can’t re-sync" : "Refresh accounts"}
+                        onClick={() => updateBank(c.id)}
+                      >
+                        {syncingId === c.id ? "Syncing…" : "Sync"}
+                      </button>
+                    )}
+                    {c.provider === "plaid" && (
+                      <button type="button" className="btn btn-ghost" disabled={!!syncingId}
+                        onClick={() => { setDisconnectId(c.id); setBankError(null); }}>
+                        Disconnect
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+            {c.provider === "plaid" && (
+              <div className="bank-guidance" role="status">
+                {disconnectId === c.id
+                  ? "Disconnect this bank? Woney will stop syncing it and keep your imported accounts and transactions."
+                  : c.status === "pending"
+                    ? "Bank linked. Transactions are still being prepared. Choose Sync in a few minutes."
+                    : c.status === "error"
+                      ? "Your bank is linked. Choose Sync to retry the import."
+                      : c.status === "disconnected"
+                        ? "Sync stopped. Previously imported accounts and transactions are still available."
+                        : null}
+              </div>
+            )}
+            {bankError?.id === c.id && (
+              <p className="bank-guidance error" role="alert">{bankError.message}</p>
+            )}
           </div>
         ))}
-        {connections.length === 0 && (
+        {bankLoad === "ready" && connections.length === 0 && (
           <div style={{ padding: 28 }}>
             <p className="muted" style={{ marginTop: 0 }}>
               No banks linked yet. Connect a bank or upload a PDF or CSV statement.
