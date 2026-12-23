@@ -68,7 +68,9 @@ _ADVICE_PROMPT = (
     'Choose one useful next step for this financial pattern. Return only JSON '
     '{"action":"..."} with one of compare (periods), largest (category share), '
     'review (transactions), budget (targets), goal (progress), refresh (missing '
-    'balances), reserve (cash buffer). Do not return any commentary.'
+    'balances), reserve (cash buffer). For goals prefer goal. Use reserve only '
+    'for surplus, refresh for partial balances, review for complete balances, '
+    'and largest only for spending. Do not return any commentary.'
 )
 _CATEGORY_PROMPT = (
     'Choose a household spending category from groceries, dining, transport, shopping, '
@@ -78,7 +80,7 @@ _CATEGORY_PROMPT = (
 _Choice = TypeVar("_Choice", ViewChoice, AdviceChoice, CategoryChoice)
 
 
-class AnthropicLlmClient:
+class CloudLlmClient:
     """The transport accepts neither arbitrary messages nor caller-selected tools."""
 
     async def view(self, request: ViewRequest) -> ViewChoice | None:
@@ -108,14 +110,12 @@ class AnthropicLlmClient:
         else:
             raise TypeError("Only structured assistant signals are accepted")
         packet = type(data).model_validate(data).model_dump_json(exclude_none=True)
+        schema = response_type.model_json_schema()
+        for prop in schema["properties"].values():
+            prop.pop("default", None)
+        schema["required"] = list(schema["properties"])
         options = {}
         if settings.llm_model == "claude-haiku-5-5":
-            # These single-choice requests don't need a reasoning budget. Derive the
-            # provider schema from the same closed types we enforce on the response.
-            schema = response_type.model_json_schema()
-            for prop in schema["properties"].values():
-                prop.pop("default", None)
-            schema["required"] = list(schema["properties"])
             options = {
                 "thinking": {"type": "disabled"},
                 "output_config": {
@@ -125,6 +125,31 @@ class AnthropicLlmClient:
             }
         try:
             async with asyncio.timeout(5), httpx.AsyncClient(timeout=4, trust_env=False) as client:
+                if settings.suggestion_provider == "openai":
+                    response = await client.post(
+                        "https://api.openai.com/v1/chat/completions",
+                        headers={"Authorization": f"Bearer {settings.openai_api_key}"},
+                        json={
+                            "model": "gpt-4.1-mini", "store": False, "temperature": 0,
+                            "max_completion_tokens": 64,
+                            "messages": [
+                                {"role": "system", "content": prompt},
+                                {"role": "user", "content": packet},
+                            ],
+                            "response_format": {
+                                "type": "json_schema",
+                                "json_schema": {
+                                    "name": response_type.__name__, "strict": True, "schema": schema,
+                                },
+                            },
+                        },
+                    )
+                    response.raise_for_status()
+                    choice, = response.json()["choices"]
+                    message = choice["message"]
+                    if choice["finish_reason"] != "stop" or message.get("refusal"):
+                        return None
+                    return response_type.model_validate_json(message["content"])
                 response = await client.post(
                     "https://api.anthropic.com/v1/messages",
                     headers={
@@ -148,5 +173,10 @@ class AnthropicLlmClient:
         return None
 
 
-def get_llm_client() -> AnthropicLlmClient | None:
-    return AnthropicLlmClient() if get_settings().llm_outbound_enabled else None
+def get_llm_client():
+    settings = get_settings()
+    if settings.suggestion_provider == "presets":
+        from app.assistant.presets import SavedSuggestions
+
+        return SavedSuggestions()
+    return CloudLlmClient() if settings.llm_outbound_enabled else None

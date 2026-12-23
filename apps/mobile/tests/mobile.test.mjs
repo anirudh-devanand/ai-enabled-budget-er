@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { allowCloudAI, bankSyncLabel, canManageBank, manageBanksUrl, cashReportRows, connectUrl, dayLabel, flowCurrencies, initialRowSelection, isInvestment, outdated, statementType, syncedAt, validGoalAmount } from "../src/mobile.ts";
 import { analyzeView, assistantReportPrompt, defaultView, parseViewPrompt } from "../../../packages/api-client/src/explore.ts";
+import { aiDisclosure, aiProviderName, normalizePrompt, recordViewSource, splitReply, suggestionLabel, viewSourceText } from "../../../packages/api-client/src/assistant.ts";
 import { money, passwordScore } from "../src/theme.ts";
 
 test("bank, brokerage and CSV handoffs use the current domain without account identifiers", () => {
@@ -196,4 +197,33 @@ test("a household with only a Flinks link can open bank management", () => {
   assert.equal(canManageBank({ provider: "flinks", status: "disconnected" }), false);
   assert.equal(canManageBank({ provider: "demo", status: "active" }), false);
   assert.ok(canManageBank({ provider: "plaid", status: "active" }));
+});
+
+test("saved and live suggestions have distinct consent and history labels", () => {
+  const mode = { available: true, enabled: true, provider: "presets" };
+  assert.equal(aiProviderName(mode), "Saved GPT suggestions");
+  assert.match(aiDisclosure(mode), /No data goes to an external model/);
+  for (const [provider, name] of [["openai", "OpenAI"], ["anthropic", "Anthropic"]]) {
+    assert.ok(aiDisclosure({ ...mode, provider }).includes(name));
+  }
+  assert.equal(suggestionLabel("preset"), "Saved suggestion");
+  assert.equal(suggestionLabel("model"), "AI suggestion");
+  const answer = "Cash flow\n\nCAD 25.00";
+  const content = answer + "\n\nReview purchases.";
+  const reply = { id: "a", role: "assistant", content, tool_name: "preset_suggestion" };
+  assert.deepEqual(splitReply(reply), { answer, tip: "Review purchases.", label: "Saved suggestion" });
+  assert.equal(splitReply({ ...reply, tool_name: "ai_suggestion" }).label, "AI suggestion");
+  assert.deepEqual(splitReply({ ...reply, tool_name: null }), { answer: content });
+  assert.deepEqual(splitReply({ ...reply, role: "user" }), { answer: content });
+});
+
+test("chart attribution follows a prompted view through navigation and clears on manual edits", () => {
+  const source = recordViewSource(defaultView("", 0), "chart", true);
+  const report = normalizePrompt(source, { ...source, currency: "CAD" });
+  assert.equal(viewSourceText(report), "Saved GPT suggestion for this chart.");
+  assert.equal(viewSourceText({ ...report, chart: "list" }), undefined);
+  assert.equal(viewSourceText(normalizePrompt(source, { ...source, chart: "list" })), "View set locally.");
+  assert.equal(viewSourceText(recordViewSource(defaultView(), "group")), "AI chose the grouping.");
+  assert.equal(viewSourceText(recordViewSource(defaultView(), "fallback")), "Suggestion unavailable. View set locally.");
+  assert.deepEqual(JSON.parse(JSON.stringify(report)), defaultView("CAD", 0));
 });

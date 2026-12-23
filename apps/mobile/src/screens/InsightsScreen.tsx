@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line, Path } from "react-native-svg";
 import {
-  analyzeView, defaultView, merchantLabel, type NamedAmount, type TransactionResponse, type ViewSpec,
+  analyzeView, defaultView, merchantLabel, normalizePrompt, type NamedAmount, type TransactionResponse, type ViewSpec,
 } from "@woney/api-client";
 import { api } from "../api";
 import { Action, Link, Page, TransactionLine, ui } from "../components/Ledger";
@@ -33,7 +33,8 @@ export function currenciesFor(rows: TransactionResponse[]) {
 
 export function Analysis({ rows, document = false, seed }: { rows: TransactionResponse[]; document?: boolean; seed?: ViewSpec }) {
   const initial = { ...defaultView(document ? rows[0]?.currency : "CAD", document ? 0 : 30), chart: "sankey" as const };
-  const [view, setView] = useState<ViewSpec>(seed ? { ...seed, currency: seed.currency || "CAD" } : initial);
+  const [view, setView] = useState<ViewSpec>(() =>
+    seed ? normalizePrompt(seed, { ...seed, currency: seed.currency || "CAD" }) : initial);
   const [count, setCount] = useState(20);
   const labels = useMemo(() => labelsFor(rows), [rows]);
   const currencies = useMemo(() => currenciesFor(rows), [rows]);
@@ -62,7 +63,7 @@ export function Analysis({ rows, document = false, seed }: { rows: TransactionRe
         <Segments values={["category", "merchant", "month", "weekday"] as const} value={view.group}
           onChange={(group) => change({ ...view, group })} />
       )}
-      <ViewControls scope="analysis" value={view} onChange={change} reset={initial}
+      <ViewControls scope="analysis" localOnly={document} value={view} onChange={change} reset={initial}
         labels={labels} currencies={currencies} />
       {!result.items.length ? (
         <View style={ui.form}>

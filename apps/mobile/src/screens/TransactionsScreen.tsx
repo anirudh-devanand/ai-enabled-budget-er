@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { Keyboard, Pressable, Text, View } from "react-native";
-import { analyzeView, defaultView, suggestedCategory, type TransactionResponse, type ViewSpec } from "@woney/api-client";
+import { analyzeView, defaultView, suggestedCategory, suggestionLabel, type TransactionResponse, type ViewSpec } from "@woney/api-client";
 import { api } from "../api";
 import { Action, Choice, Field, Link, Notice, Page, TransactionLine, ui } from "../components/Ledger";
 import { colors, money } from "../theme";
@@ -151,8 +151,7 @@ function Correction({ householdId, item, onSaved, onCancel, action }: {
         return;
       }
       setCategory(found.id);
-      const source = answer.source === "model" ? "AI" : answer.source === "rule" ? "Rule" : "Local";
-      setSuggestion(`${source} suggestion · ${found.name}. ${found.id === item.category_id
+      setSuggestion(`${suggestionLabel(answer.source)} · ${found.name}. ${found.id === item.category_id
         ? "This is the current category." : "Review the selection and save to apply it."}`);
     }, (e) => failure(e, "No suggestion is available. Choose a category below."));
   }

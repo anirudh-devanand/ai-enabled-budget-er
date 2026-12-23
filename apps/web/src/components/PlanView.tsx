@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { defaultView, type NamedAmount, type ViewSpec } from "@woney/api-client";
+import { defaultView, normalizePrompt, type NamedAmount, type ViewSpec } from "@woney/api-client";
 import { Breakdown, ChartPicker, Prompt } from "./Explore";
 import { formatMoney } from "@/lib/ui";
 
@@ -51,13 +51,13 @@ export function PlanView({
       ]
     : [["over", "Over budget"]];
   function update(v: ViewSpec) {
-    change({
+    change(normalizePrompt(v, {
       ...initialPlan(v.currency),
       query: v.query,
       status: filters.some((f) => f[0] === v.status) ? v.status : "",
       chart: v.chart === "list" || v.chart === "pie" ? v.chart : "bar",
       sort: v.sort,
-    });
+    }, false));
   }
   return (
     <section className="plan-view">

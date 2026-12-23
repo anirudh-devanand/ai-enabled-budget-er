@@ -6,6 +6,7 @@ import {
   defaultView,
   merchantLabel,
   suggestedCategory,
+  suggestionLabel,
   type ViewSpec,
 } from "@woney/api-client";
 import { ReportBody, ViewControls } from "@/components/Explore";
@@ -48,16 +49,7 @@ function CorrectionForm({
       const match = categories.find((c) => c.id === hint.category_id);
       if (match) {
         setCategoryId(match.id);
-        say(
-          (hint.source === "model"
-            ? "AI suggestion"
-            : hint.source === "rule"
-              ? "Based on past corrections"
-              : "Local suggestion") +
-            " · " +
-            match.name +
-            ". Review before saving.",
-        );
+        say(suggestionLabel(hint.source) + " · " + match.name + ". Review before saving.");
       } else say("No confident match. Pick a category or create one.");
     } catch {
       say("Suggestions are unavailable. Pick a category or create one.");

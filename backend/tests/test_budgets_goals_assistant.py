@@ -208,6 +208,8 @@ async def test_assistant_llm_failure_falls_back(client, register_payload, monkey
         async def advice(self, signal):
             raise RuntimeError("anthropic 401 invalid x-api-key")
 
+    from app.core.config import get_settings
+    monkeypatch.setattr(get_settings(), "llm_api_key", "fixture-only")
     monkeypatch.setattr(assistant_service, "get_llm_client", lambda: BoomLlm())
 
     headers, household_id = await _setup(client, register_payload)

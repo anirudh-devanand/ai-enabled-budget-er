@@ -9,6 +9,7 @@ import {
   sankeyLayout,
   suggestedCategory,
   WoneyClient,
+  viewSourceText,
   type DocumentPreview,
   type TransactionResponse,
 } from "../packages/api-client/src";
@@ -188,10 +189,12 @@ test("opted-in chart hints contain only intent tags and preserve explicit contro
   const text = 'spending on "Private Cafe" by merchant over $729.45 in USD';
   const local = await client.promptView(text, all, ["Private Cafe"]);
   expect(local).toMatchObject({ chart: "bar", group: "merchant", min: "729.46", currency: "USD" });
+  expect(viewSourceText(local)).toBe("View set locally.");
   await client.promptView("line chart spending by category", all, [], true);
   expect(sent).toEqual([]);
   const assisted = await client.promptView(text, all, ["Private Cafe"], true);
   expect(assisted).toEqual({ ...local, chart: "pie" });
+  expect(viewSourceText(assisted)).toBe("AI chose the chart.");
   expect(sent).toEqual([
     {
       url: "http://127.0.0.1/v1/assistant/view",
@@ -201,6 +204,10 @@ test("opted-in chart hints contain only intent tags and preserve explicit contro
   ]);
   const manual = await client.promptView("bar chart of income", all, [], true);
   expect(manual).toMatchObject({ chart: "bar", group: "month" });
+  expect(viewSourceText(manual)).toBe("AI chose the grouping.");
+  globalThis.fetch = async () => Response.json({ chart: "bar", group: "month", source: "preset" });
+  const preset = await client.promptView(text, all, ["Private Cafe"], true);
+  expect(viewSourceText(preset)).toBe("Saved GPT suggestion for this chart.");
 });
 
 test("offline, invalid and unavailable suggestions preserve the local view", async () => {
@@ -212,7 +219,9 @@ test("offline, invalid and unavailable suggestions preserve the local view", asy
       if (!reply) throw new TypeError("offline");
       return Response.json(reply);
     };
-    expect(await client.promptView(text, all, [], true)).toEqual(expected);
+    const fallback = await client.promptView(text, all, [], true);
+    expect(fallback).toEqual(expected);
+    expect(viewSourceText(fallback)).toBe("Suggestion unavailable. View set locally.");
   }
 });
 

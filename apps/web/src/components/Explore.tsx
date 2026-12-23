@@ -6,6 +6,8 @@ import {
   analyzeView,
   defaultView,
   merchantLabel,
+  normalizePrompt,
+  viewSourceText,
   type NamedAmount,
   type TransactionResponse,
   type ViewSpec,
@@ -25,18 +27,21 @@ export function Prompt({
   view,
   change,
   labels,
+  localOnly = false,
   placeholder = "Uber Eats vs other restaurants last month",
 }: {
   view: ViewSpec;
   change: (v: ViewSpec) => void;
   labels: string[];
+  localOnly?: boolean;
   placeholder?: string;
 }) {
   const [value, edit] = useState("");
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
   const { settings } = useAssistantMode();
-  const ai = !!(settings?.enabled && settings?.available);
+  const ai = !localOnly && !!(settings?.enabled && settings?.available);
+  const feedback = error || (!busy && !value && viewSourceText(view));
   const latest = useRef(view);
   latest.current = view;
   return (
@@ -79,7 +84,7 @@ export function Prompt({
       <button className="btn btn-primary" disabled={!value.trim() || busy}>
         {busy ? "Applying…" : "Apply"}
       </button>
-      {error && <small role="status">{error}</small>}
+      {feedback && <small role="status">{feedback}</small>}
     </form>
   );
 }
@@ -130,6 +135,7 @@ export function ViewControls({
   rows,
   children,
   mixed = false,
+  localOnly = false,
   extra = false,
 }: {
   view: ViewSpec;
@@ -138,6 +144,7 @@ export function ViewControls({
   rows: TransactionResponse[];
   children?: ReactNode;
   mixed?: boolean;
+  localOnly?: boolean;
   extra?: boolean;
 }) {
   const [open, toggle] = useState(false);
@@ -154,7 +161,7 @@ export function ViewControls({
     if (next.chart !== "list" && !next.currency)
       next.currency = currencies.includes(rows[0]?.currency) ? rows[0].currency : "CAD";
     if (!next.query.trim()) next.compare = "";
-    change(next);
+    change(normalizePrompt(patch, next));
   }
   function field(key: keyof ViewSpec, label: string, type = "text") {
     return (
@@ -172,7 +179,7 @@ export function ViewControls({
   }
   return (
     <div className="report-controls">
-      <Prompt view={view} change={update} labels={labels} />
+      <Prompt view={view} change={update} labels={labels} localOnly={localOnly} />
       <div className="choice-row">
         <ChartPicker view={view} change={update} />
         <select

@@ -355,6 +355,7 @@ export interface SankeyResponse {
 }
 
 export interface AISettings {
+  provider?: "openai" | "anthropic" | "presets" | null;
   enabled: boolean;
   available: boolean;
 }

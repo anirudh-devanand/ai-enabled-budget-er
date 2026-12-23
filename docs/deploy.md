@@ -31,7 +31,7 @@ Configure each integration on the API. Register the exact web callback for each 
 | Plaid | `WONEY_PLAID_CLIENT_ID`, `WONEY_PLAID_SECRET` and matching `WONEY_PLAID_ENV`. Start with `sandbox`. Defaults are `CA` and `transactions`. Verify Link, sync and reconnect with test data before enabling approved live access. |
 | Flinks | Configure the API instance, customer ID, auth key and API key in the [statement and bank guide](statement-imports.md). |
 | SnapTrade | `WONEY_SNAPTRADE_CLIENT_ID` and `WONEY_SNAPTRADE_CONSUMER_KEY`. Confirm read-only broker access and the portal return to `/connect?household=<id>&snaptrade=return` on the approved web origin. Verify holdings, cash and account totals against a test fixture. |
-| Assistant | Leave `WONEY_LLM_API_KEY` unset or set `WONEY_LLM_ENABLED=false` for local answers. Before enabling external calls review [assistant privacy](assistant-privacy.md) and obtain each user’s opt-in in Account. |
+| Assistant | Use `WONEY_LLM_PROVIDER=presets` for saved suggestions or `WONEY_LLM_ENABLED=false` for local tools alone. Before enabling external calls review [assistant privacy](assistant-privacy.md) and obtain each user’s opt-in in Account. |
 
 ## 2. Check startup and refresh balances
 

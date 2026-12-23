@@ -1,3 +1,4 @@
+import { recordViewSource, type SuggestionSource } from "./assistant";
 import { interpretView, type ViewSpec } from "./explore";
 import type {
   BankStatus,
@@ -694,7 +695,7 @@ export class WoneyClient {
   }
 
   suggestCategory(transactionId: string) {
-    return this.request<{ category_id: string | null; source: "rule" | "model" | "local" }>(
+    return this.request<{ category_id: string | null; source: SuggestionSource }>(
       "POST",
       "/v1/assistant/suggest-category",
       { transaction_id: transactionId },
@@ -905,29 +906,33 @@ export class WoneyClient {
     return this.request<AISettings>("GET", "/v1/assistant/settings", undefined, { auth: true });
   }
 
-  setAIEnabled(enabled: boolean) {
-    return this.request<AISettings>("PATCH", "/v1/assistant/settings", { enabled }, { auth: true });
+  setAIEnabled(enabled: boolean, provider?: AISettings["provider"]) {
+    const body = provider ? { enabled, provider } : { enabled };
+    return this.request<AISettings>("PATCH", "/v1/assistant/settings", body, { auth: true });
   }
 
   async promptView(text: string, base: ViewSpec, labels: string[] = [], useAI = false): Promise<ViewSpec> {
     const { view, intent, explicitChart, explicitGroup } = interpretView(text, base, labels);
-    if (!useAI || !intent.length || (explicitChart && explicitGroup)) return view;
+    const fixedGroup = explicitGroup || view.chart === "list" || view.chart === "line" || !!view.compare;
+    if (!useAI || !intent.length || (explicitChart && fixedGroup)) return recordViewSource(view, "local");
     // Only enum values cross this boundary. Never serialize text, labels or view.
     try {
-      const hint = await this.request<{ chart: ViewSpec["chart"] | null; group: ViewSpec["group"] | null }>(
-        "POST",
-        "/v1/assistant/view",
-        { intent },
-        { auth: true },
-      );
-      if (!explicitChart && hint.chart && ["pie", "bar", "sankey", "list", "line"].includes(hint.chart))
-        view.chart = hint.chart;
-      if (!explicitGroup && hint.group && ["merchant", "category", "month", "weekday"].includes(hint.group))
-        view.group = hint.group;
+      const hint = await this.request<{
+        chart: ViewSpec["chart"] | null;
+        group: ViewSpec["group"] | null;
+        source?: "preset" | "model";
+      }>("POST", "/v1/assistant/view", { intent }, { auth: true });
+      const chart = !explicitChart && hint.chart && ["pie", "bar", "sankey", "list", "line"].includes(hint.chart)
+        ? hint.chart : null;
+      const group = !explicitGroup && hint.group && ["merchant", "category", "month", "weekday"].includes(hint.group)
+        ? hint.group : null;
+      if (chart) view.chart = chart;
+      if (group) view.group = group;
+      if (chart || group) return recordViewSource(view, chart ? "chart" : "group", hint.source === "preset");
     } catch {
       /* The local interpretation is sufficient when the optional provider is down. */
     }
-    return view;
+    return recordViewSource(view, "fallback");
   }
 
   listConversations(householdId: string) {

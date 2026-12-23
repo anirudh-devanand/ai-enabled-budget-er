@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { defaultView, matchesLabel, type ViewSpec } from "@woney/api-client";
+import { defaultView, normalizePrompt, matchesLabel, type ViewSpec } from "@woney/api-client";
 import { Breakdown, ChartPicker, Prompt } from "./Explore";
 
 function initial(): ViewSpec {
@@ -34,13 +34,13 @@ export function CollectionView<T extends { id: string; currency: string }>({
   const positive = list.filter((r) => Number(amount(r)) > 0);
   function update(v: ViewSpec) {
     const chart = v.chart === "list" || v.chart === "pie" ? v.chart : "bar";
-    change({
+    change(normalizePrompt(v, {
       ...initial(),
       chart,
       sort: v.sort,
       query: v.query,
       currency: v.currency || (chart !== "list" ? currencies[0] || "" : ""),
-    });
+    }, false));
   }
   return (
     <>

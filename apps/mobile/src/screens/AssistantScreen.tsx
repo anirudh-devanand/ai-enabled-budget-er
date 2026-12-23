@@ -1,13 +1,13 @@
 import { useCallback, useRef, useState } from "react";
 import { Keyboard, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { assistantReportPrompt, defaultView, matchesLabel, type ConversationResponse, type TransactionResponse, type ViewSpec } from "@woney/api-client";
+import { aiProviderName, assistantReportPrompt, defaultView, matchesLabel, splitReply, type ConversationResponse, type TransactionResponse, type ViewSpec } from "@woney/api-client";
 import { api } from "../api";
 import { Action, Field, Icon, Link, Notice, Page, ui } from "../components/Ledger";
 import { ViewControls } from "../components/ViewControls";
 import { cashReportRows } from "../mobile";
 import { colors } from "../theme";
 import { failure, outcomeUnknown, useAction, useData } from "./data";
-import { useCloudAI } from "./AccountScreen";
+import { useSuggestionMode } from "./AccountScreen";
 import { DocumentScreen } from "./DocumentScreen";
 import { Analysis, currenciesFor, labelsFor } from "./InsightsScreen";
 
@@ -23,7 +23,7 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
   const [manage, setManage] = useState<ConversationResponse>();
   const [title, setTitle] = useState("");
   const action = useAction();
-  const cloud = useCloudAI();
+  const modeSettings = useSuggestionMode();
   const history = useData(useCallback(() => api.listConversations(householdId), [householdId]));
   const id = active?.id;
   const messages = useData(useCallback(async () => id ? api.listChat(id) : [], [id, revision]), id ?? "");
@@ -55,7 +55,7 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
       void action.run("report", async () => {
         const rows = await cashReportRows(api, householdId);
         try {
-          const view = await api.promptView(prompt, defaultView("CAD"), labelsFor(rows), cloud);
+          const view = await api.promptView(prompt, defaultView("CAD"), labelsFor(rows), !!modeSettings);
           if (!currenciesFor(rows).includes(view.currency)) {
             action.setError("No activity in that currency. Try another currency.");
             return;
@@ -177,15 +177,22 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
             draft(prompt); input.current?.focus();
           }} />)}
           <Action secondary label="Explore a PDF or CSV" onPress={() => setMode("file")} />
-          <Link label={cloud ? "Cloud AI on · Privacy settings" : "Cloud AI off · Privacy settings"} onPress={onAccount} />
+          <Link label={modeSettings ? aiProviderName(modeSettings) + " · Privacy settings" : "Local tools · Privacy settings"} onPress={onAccount} />
         </>}
-        {visible.map((item) => (
-          <View key={item.id} style={item.role === "user" ?
-            [ui.form, { marginLeft: 35, backgroundColor: colors.accentSoft, gap: 5 }] : { gap: 5, marginRight: 10 }}>
-            <Text style={ui.title}>{item.role === "user" ? "You" : "Woney"}</Text>
-            <Text style={ui.body} selectable>{item.content}</Text>
-          </View>
-        ))}
+        {visible.map((item) => {
+          const { answer, tip, label } = splitReply(item);
+          return (
+            <View key={item.id} style={item.role === "user" ?
+              [ui.form, { marginLeft: 35, backgroundColor: colors.accentSoft, gap: 5 }] : { gap: 5, marginRight: 10 }}>
+              <Text style={ui.title}>{item.role === "user" ? "You" : "Woney"}</Text>
+              <Text style={ui.body} selectable>{answer}</Text>
+              {!!tip && <>
+                <Text style={ui.caption}>{label}</Text>
+                <Text style={ui.body} selectable>{tip}</Text>
+              </>}
+            </View>
+          );
+        })}
         {action.busy && <Text accessibilityLiveRegion="polite" style={ui.detail}>
           {action.pending === "report" ? "Building your report…" : "Getting your answer…"}
         </Text>}

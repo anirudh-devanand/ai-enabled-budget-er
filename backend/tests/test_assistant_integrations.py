@@ -41,13 +41,13 @@ async def test_only_opted_in_patterns_leave_the_server(client, register_payload,
     )
     settings = "/v1/assistant/settings"
     assert (await client.get(settings, headers=headers)).json() == {
-        "enabled": False, "available": True,
+        "enabled": False, "available": True, "provider": "anthropic",
     }
     question = {"message": "Dining spending for Maple Family, test@example.com"}
     local = await client.post(endpoint, headers=headers, json=question)
     assert "$12.00 CAD" in local.json()["content"] and not requests
     enabled = await client.patch(settings, headers=headers, json={"enabled": True})
-    assert enabled.json() == {"enabled": True, "available": True}
+    assert enabled.json() == {"enabled": True, "available": True, "provider": "anthropic"}
     reply = await client.post(endpoint, headers=headers, json=question)
     assert "$12.00 CAD" in reply.json()["content"]
     assert "largest category was Dining & Takeout at 100.0%" in reply.json()["content"]

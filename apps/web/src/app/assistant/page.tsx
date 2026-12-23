@@ -4,11 +4,13 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
+  aiProviderName,
   analyzeView,
   assistantReportPrompt,
   defaultView,
   merchantLabel,
   documentTransactions,
+  splitReply,
   type ConversationResponse,
   type MessageResponse,
   type DocumentPreview,
@@ -442,7 +444,7 @@ function Conversation({ initial }: { initial: Chat }) {
         <div className={styles.heading}>
           <h1>Ask Woney</h1>
           <Link className="mode-link" href="/account#ai">
-            {ai ? "AI assistance" : "Local tools"}
+            {ai && !file ? aiProviderName(settings) : "Local tools"}
           </Link>
         </div>
         {empty && (
@@ -450,12 +452,22 @@ function Conversation({ initial }: { initial: Chat }) {
         )}
         {!!messages.length && !file && (
           <div className={styles.thread} ref={log} role="log" aria-label="Conversation" tabIndex={0}>
-            {messages.map((m) => (
-              <div key={m.id} className={m.role === "user" ? styles.question : styles.answer}>
-                <strong>{m.role === "user" ? "You" : "Woney"}</strong>
-                <p>{m.content}</p>
-              </div>
-            ))}
+            {messages.map((m) => {
+              const { answer, tip, label } = splitReply(m);
+              return (
+                <div key={m.id} className={m.role === "user" ? styles.question : styles.answer}>
+                  <strong>{m.role === "user" ? "You" : "Woney"}</strong>
+                  <p>{answer}</p>
+                  {tip && (
+                    <p>
+                      <strong>{label}</strong>
+                      <br />
+                      {tip}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
         {analysis && (
@@ -486,6 +498,7 @@ function Conversation({ initial }: { initial: Chat }) {
               </p>
             ))}
             <ViewControls
+              localOnly={!!file}
               view={analysis.view}
               rows={analysis.rows}
               change={(v) => show({ ...analysis, view: v })}

@@ -79,7 +79,8 @@ class Settings(BaseSettings):
 
     # Optional assistant suggestions. Enrichment never uses external providers.
     llm_api_key: str | None = None
-    llm_provider: str = "anthropic"
+    llm_provider: str = "auto"  # legacy Anthropic when keyed, otherwise saved suggestions
+    openai_api_key: str | None = None
     llm_model: str = "claude-haiku-5-5"
     embedding_match_threshold: float = 0.72
     # The old privacy override is ignored. No setting may enable free text outbound.
@@ -122,6 +123,7 @@ class Settings(BaseSettings):
         "microsoft_oauth_client_secret",
         "ops_token",
         "llm_api_key",
+        "openai_api_key",
         "flinks_auth_key",
         "flinks_api_key",
         "resend_api_key",
@@ -212,9 +214,24 @@ class Settings(BaseSettings):
         return True
 
     @property
+    def suggestion_provider(self) -> str | None:
+        if not self.llm_enabled:
+            return None
+        provider = self.llm_provider.strip().lower()
+        if provider == "auto":
+            return "anthropic" if self.llm_api_key else "presets"
+        if provider == "presets":
+            return "presets"
+        if provider == "anthropic" and self.llm_api_key:
+            return "anthropic"
+        # The legacy key must never be forwarded to a different provider.
+        if provider == "openai" and self.openai_api_key:
+            return "openai"
+        return None
+
+    @property
     def llm_outbound_enabled(self) -> bool:
-        """True when a key is set AND llm_enabled allows public AI calls."""
-        return self.llm_provider == "anthropic" and bool(self.llm_api_key) and self.llm_enabled
+        return self.suggestion_provider in {"anthropic", "openai"}
 
     @property
     def google_oauth_configured(self) -> bool:

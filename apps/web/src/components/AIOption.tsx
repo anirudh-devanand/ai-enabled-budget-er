@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { AISettings } from "@woney/api-client";
+import { aiDisclosure, type AISettings } from "@woney/api-client";
 import { api } from "@/lib/api";
+import { getApiStatus } from "@/lib/errors";
 
 export function useAssistantMode() {
   const [settings, set] = useState<AISettings>();
@@ -31,14 +32,8 @@ export function AIOption() {
     <section className="tile privacy-option" id="ai">
       <div>
         <h2>AI assistance</h2>
-        <p>
-          Let Anthropic suggest views and insights from preset labels and broad patterns. Your questions,
-          statements, merchant names and exact amounts stay with Woney.
-        </p>
-        <p className="muted">
-          Manual filters and local commands always work.{" "}
-          {settings && !settings.available ? "The external model is currently unavailable." : ""}
-        </p>
+        {settings && <p>{aiDisclosure(settings)}</p>}
+        <p className="muted">Woney calculates your totals. Chat and filters still work with suggestions off.</p>
         {(error || message) && (
           <p role="status">{error ? "Couldn’t check your setting. Reload to try again." : message}</p>
         )}
@@ -48,15 +43,18 @@ export function AIOption() {
         aria-label="AI assistance"
         aria-checked={settings?.enabled ?? false}
         className="switch"
-        disabled={!settings || busy}
+        disabled={!settings || busy || (!settings.available && !settings.enabled)}
         onClick={async () => {
           if (!settings || busy) return;
           wait(true);
+          say("");
           try {
-            set(await api.setAIEnabled(!settings.enabled));
+            set(await api.setAIEnabled(!settings.enabled, settings.provider));
             say("Saved");
-          } catch {
-            say("Couldn’t save your choice. Please try again.");
+          } catch (err) {
+            say(getApiStatus(err) === 409
+              ? "The provider changed. Reload to review your options."
+              : "Couldn’t confirm your choice. Reload to check your setting.");
           } finally {
             wait(false);
           }

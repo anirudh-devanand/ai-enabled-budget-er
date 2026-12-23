@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
@@ -24,31 +24,52 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
 
 
+Provider = Literal["anthropic", "openai", "presets"]
+
+
 class SettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
+    provider: Provider | None = None
 
 
 class AssistantSettings(BaseModel):
     enabled: bool
     available: bool
+    provider: Provider | None
 
 
 @router.get("/settings")
 async def settings(user: CurrentUser) -> AssistantSettings:
-    return AssistantSettings(enabled=user.ai_enabled, available=get_settings().llm_outbound_enabled)
+    provider = get_settings().suggestion_provider
+    return AssistantSettings(
+        enabled=bool(provider and user.ai_enabled and user.ai_provider == provider),
+        available=provider is not None, provider=provider,
+    )
 
 
 @router.patch("/settings")
 async def update_settings(body: SettingsUpdate, user: CurrentUser, db: DbDep) -> AssistantSettings:
+    provider = get_settings().suggestion_provider
+    # Older clients describe Anthropic only. Fail closed on stale or missing disclosures.
+    if body.enabled and (not provider or (body.provider or "anthropic") != provider):
+        raise HTTPException(409, "Suggestion settings changed. Reload and review the provider.")
+    user.ai_provider = provider if body.enabled else None
     user.ai_enabled = body.enabled
     await db.commit()
     return await settings(user)
 
 
+class PresetView(ViewChoice):
+    source: Literal["preset"]
+
+
 @router.post("/view")
-async def select_view(body: ViewRequest, user: CurrentUser, db: DbDep) -> ViewChoice:
-    return await service.choose_view(db, user.id, body)
+async def select_view(body: ViewRequest, user: CurrentUser, db: DbDep) -> PresetView | ViewChoice:
+    choice = await service.choose_view(db, user.id, body)
+    if get_settings().suggestion_provider == "presets" and (choice.chart or choice.group):
+        return PresetView(**choice.model_dump(), source="preset")
+    return choice
 
 
 class SuggestCategoryRequest(BaseModel):

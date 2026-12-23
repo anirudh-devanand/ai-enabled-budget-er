@@ -89,7 +89,8 @@ async def healthz() -> dict:
         "google_oauth_configured": s.google_oauth_configured,
         "apple_oauth_configured": s.apple_oauth_configured,
         "microsoft_oauth_configured": s.microsoft_oauth_configured,
-        "llm_configured": bool(s.llm_api_key),
+        "llm_configured": s.llm_outbound_enabled,
+        "llm_provider": s.suggestion_provider,
         "llm_enabled": bool(s.llm_enabled),
         "llm_privacy_strict": s.llm_privacy_strict,
         "email_configured": bool(s.resend_api_key and s.email_from),
@@ -101,7 +102,8 @@ async def healthz() -> dict:
             async with get_engine().connect() as conn:
                 if conn.dialect.name == "postgresql":
                     await conn.execute(text(
-                        "SELECT a.balance_verified, u.ai_enabled, c.household_id, m.updated_at, b.plaid_cursor "
+                        "SELECT a.balance_verified, u.ai_enabled, u.ai_provider, "
+                        "c.household_id, m.updated_at, b.plaid_cursor "
                         "FROM accounts a, users u, categories c, conversations m, bank_connections b LIMIT 0"
                     ))
                 else:

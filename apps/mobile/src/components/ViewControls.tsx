@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Keyboard, Pressable, StyleSheet, Text, View } from "react-native";
-import type { ViewSpec } from "@woney/api-client";
+import { aiProviderName, normalizePrompt, viewSourceText, type ViewSpec } from "@woney/api-client";
 import { api } from "../api";
-import { useCloudAI } from "../screens/AccountScreen";
+import { useSuggestionMode } from "../screens/AccountScreen";
 import { useAction } from "../screens/data";
 import { colors } from "../theme";
 import { Action, Field, Icon, Link, Notice, ui } from "./Ledger";
@@ -40,15 +40,19 @@ const examples: Record<Scope, string> = {
   history: "Show chats about groceries",
 };
 
-export function ViewControls({ scope, value, reset, onChange, labels = [], currencies, disabled }: {
+export function ViewControls({ scope, value, reset, onChange, labels = [], currencies, disabled, localOnly = false }: {
   scope: Scope; value: ViewSpec; reset: ViewSpec; onChange: (next: ViewSpec) => void;
-  labels?: string[]; currencies?: string[]; disabled?: boolean;
+  labels?: string[]; currencies?: string[]; disabled?: boolean; localOnly?: boolean;
 }) {
   const [panel, setPanel] = useState<"prompt" | "filters" | null>(null);
   const [draft, setDraft] = useState(value);
   const [prompt, setPrompt] = useState("");
   const action = useAction();
-  const cloud = useCloudAI();
+  const mode = useSuggestionMode();
+  const suggest = !!mode && !localOnly && scope !== "history" && scope !== "connections";
+  const latest = useRef(value);
+  latest.current = value;
+  const feedback = viewSourceText(value);
   const locked = disabled || action.busy;
   const report = scope === "analysis" || scope === "activity";
   const positions = scope === "accounts" || scope === "holdings";
@@ -71,11 +75,11 @@ export function ViewControls({ scope, value, reset, onChange, labels = [], curre
         action.setError("That chart is available in Insights. Choose a view supported here.");
         return;
       }
-      next = { ...value, query: next.query, exclude: next.exclude,
+      next = normalizePrompt(next, { ...value, query: next.query, exclude: next.exclude,
         currency: currencies ? next.currency : value.currency,
         chart: charts.includes(next.chart) ? next.chart : value.chart,
         status: statuses.includes(next.status) ? next.status : value.status,
-        sort: positions && next.sort !== "oldest" ? next.sort : value.sort };
+        sort: positions && next.sort !== "oldest" ? next.sort : value.sort }, false);
     }
     if (report && ((next.from && !validDate(next.from)) || (next.to && !validDate(next.to)) ||
         (next.from && next.to && next.from > next.to))) {
@@ -101,7 +105,14 @@ export function ViewControls({ scope, value, reset, onChange, labels = [], curre
   }
   function interpret() {
     if (!prompt.trim() || locked) return;
-    void action.run("prompt", async () => apply(await api.promptView(prompt.trim(), value, labels, cloud)),
+    void action.run("prompt", async () => {
+      const next = await api.promptView(prompt.trim(), value, labels, suggest);
+      if (latest.current !== value) {
+        action.setError("Filters changed. Apply again to use the new selection.");
+        return;
+      }
+      apply(next);
+    },
       (e) => e instanceof Error && e.message.includes("dates only")
         ? "Bank records only have dates. Try a date range or weekends."
         : "That view couldn’t be applied. Use Filters to adjust it manually.");
@@ -129,13 +140,16 @@ export function ViewControls({ scope, value, reset, onChange, labels = [], curre
           onChange(reset); setPrompt(""); toggle(null);
         }} />}
       </View>
+      {!panel && feedback && <Text style={ui.caption} accessibilityLiveRegion="polite">{feedback}</Text>}
       {!panel && !!summary && <Text style={ui.caption} accessibilityLiveRegion="polite">{summary}</Text>}
       {panel === "prompt" && <View style={ui.form}>
         <Field label="How should this view change?" value={prompt} placeholder={examples[scope]}
           placeholderTextColor={colors.muted} onChangeText={(text) => { setPrompt(text); action.setError(""); }}
           maxLength={350} multiline editable={!locked} />
         <Text style={ui.caption}>{examples[scope]}</Text>
-        <Text style={ui.caption}>{cloud ? "Only anonymous intent labels can go to cloud AI." : "Interpreted on this device."} View changes never edit records.</Text>
+        <Text style={ui.caption}>{!suggest ? "Interpreted on this device." :
+          mode.provider === "presets" ? "Woney can use saved GPT suggestions." :
+          "Only preset labels can go to " + aiProviderName(mode) + "."} View changes never edit records.</Text>
         <Notice message={action.error} />
         <Action label="Apply view" disabled={!prompt.trim() || locked} busy={action.busy} onPress={interpret} />
       </View>}

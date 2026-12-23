@@ -10,9 +10,13 @@ Woney calculates balances, incoming and outgoing cash, spending, budgets and goa
 
 ## Optional provider suggestions
 
-External suggestions start off for every user, including existing accounts. The server also needs a configured Anthropic provider and an enabled service switch. Disabling suggestions keeps reports, charts, categorization and chat history available. It stops new provider calls for that user. It cannot recall requests already sent.
+Suggestions start off. Each person opts in to the provider shown under Account → AI assistance. A change of provider requires fresh consent. Legacy preferences without a named provider remain inactive.
 
-When enabled, there are three permitted requests.
+The saved option uses a small table of GPT recommendations generated from the complete list of supported chart intents, expense types and financial patterns. These choices live in [presets.py](../backend/app/assistant/presets.py). Woney looks them up on its own server. This mode makes no live AI requests and has no model charge. It cannot interpret questions outside Woney’s local vocabulary. Charts, tips and category suggestions indicate their source.
+
+Cloud mode connects directly to either OpenAI or Anthropic. A request needs an active server configuration and the signed-in user’s permission for that provider. Disabling suggestions keeps reports, charts, categorization and chat history available. It stops new provider calls for that user. It cannot recall requests already sent.
+
+Cloud mode permits three kinds of requests.
 
 | Feature | Information sent | What comes back |
 |---|---|---|
@@ -28,18 +32,26 @@ These patterns can still reveal limited financial information. The provider can 
 
 Merchant recognition uses public rules, household-specific corrections and local similarity matching. Unknown records remain available for review. New descriptor indexes belong to the household, and legacy global indexes are ignored. Corrections to matching descriptors persist for that household. Automatic enrichment stays local even after opt-in.
 
-The authenticated POST /v1/assistant/suggest-category endpoint accepts only a transaction ID and checks household access. Woney checks matching corrections first. A match, including a custom category, stays local. When an opted-in user explicitly asks for a suggestion, Woney can send a fixed spending pattern to Anthropic. It keeps category IDs and custom names on the Woney server. Missing signals and invalid model results fall back to local rules or no suggestion. The endpoint never applies a change. Users confirm a correction separately.
+The authenticated POST /v1/assistant/suggest-category endpoint accepts only a transaction ID and checks household access. Woney checks matching corrections first. A match, including a custom category, stays local. When an opted-in user explicitly asks for a suggestion, Woney can send a fixed spending pattern to the selected provider. It keeps category IDs and custom names on the Woney server. Missing signals and invalid model results fall back to local rules or no suggestion. The endpoint never applies a change. Users confirm a correction separately.
 
 ## Controls
 
-The authenticated settings endpoint supports GET and PATCH at /v1/assistant/settings. The enabled field records the signed-in user's choice. The available field reports the server configuration and does not test the provider subscription.
+GET /v1/assistant/settings returns enabled, available and provider. Availability reports configuration only. A successful provider response is required before Woney labels a result as AI. To opt in, PATCH the same endpoint with enabled set to true and the provider from GET. Woney rejects stale settings with HTTP 409. Users can always turn suggestions off. A saved tip is marked as preset_suggestion in history. A cloud tip is marked as ai_suggestion. Unmarked replies use the local report only. Statement previews bypass suggestion calls, including nested report prompts.
 
 | Server setting | Effect |
 |---|---|
-| WONEY_LLM_ENABLED | False disables all external suggestions. |
-| WONEY_LLM_API_KEY | A missing key keeps all users local. |
-| WONEY_LLM_PROVIDER | Only anthropic enables this gateway. |
-| WONEY_LLM_MODEL | Configured server-side model name. |
+| WONEY_LLM_ENABLED | False turns off all suggestions. Reports and manual tools still work. |
+| WONEY_LLM_PROVIDER | Use presets for server-side lookup, openai for OpenAI or anthropic for Anthropic. The default auto mode preserves a configured legacy Anthropic key and otherwise uses presets. An unsupported provider or missing required cloud key disables suggestions. |
+| WONEY_OPENAI_API_KEY | Only for openai. Woney uses [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini) with a strict JSON schema and store set to false. |
+| WONEY_LLM_API_KEY | Only for Anthropic. Never supply a different vendor’s key here. |
+| WONEY_LLM_MODEL | Anthropic model name, default claude-haiku-5-5. |
 | WONEY_LLM_PRIVACY_MODE | Legacy setting ignored. It cannot disable masking or allow raw messages. |
 
-The authenticated chart endpoint accepts only the tags comparison, share, trend, cashflow, detail, merchant, category, monthly, weekly, plan, spending and income. Invalid tags or extra fields fail validation locally. The API returns null choices when suggestions are disabled or unavailable.
+## Verify a provider
+
+1. Use a synthetic test household. Check the intended API project, usage limits and billing before enabling a live provider. Keep secrets in the API host’s environment. Never put them in web or Expo builds.
+2. In Account, confirm the provider name before enabling suggestions. Ask for spending by merchant in Insights, request a category for an eligible purchase, then ask about cash flow in a populated month. Check chart, category and next-step labels separately. Confirm the numbers match Activity and the category has not changed.
+3. Match the three cloud calls to successful requests in that provider’s dashboard. A configuration flag or a locally calculated answer alone cannot verify a connection. In saved mode expect zero calls.
+4. Turn suggestions off. Confirm that balances, cash flow and manual charts remain available. Try an unknown merchant and a statement preview. Neither should produce cloud advice.
+
+Before rolling back to a version without provider-specific consent, set WONEY_LLM_ENABLED=false. Older builds do not verify the stored provider name.

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import { Switch, Text, View } from "react-native";
-import type { UserResponse } from "@woney/api-client";
+import { aiDisclosure, type UserResponse } from "@woney/api-client";
 import { api } from "../api";
 import { Action, Link, Notice, Page, ui } from "../components/Ledger";
 import { colors } from "../theme";
@@ -16,7 +16,7 @@ function usePreferenceState() {
   const busy = preference.busy || change.busy;
   function update(next: boolean) {
     if (busy || error) return;
-    void change.run("save", async () => setConfirmed(await api.setAIEnabled(next)), (e) =>
+    void change.run("save", async () => setConfirmed(await api.setAIEnabled(next, current?.provider)), (e) =>
       failure(e, "The preference couldn’t be saved. Check your settings again.", true));
   }
   function refresh() {
@@ -34,9 +34,9 @@ export function PreferenceProvider({ children }: { children: ReactNode }) {
   return <Preference.Provider value={value}>{children}</Preference.Provider>;
 }
 
-export function useCloudAI() {
+export function useSuggestionMode() {
   const value = useContext(Preference);
-  return allowCloudAI(value?.current, value?.busy, value?.error);
+  return allowCloudAI(value?.current, value?.busy, value?.error) ? value?.current : undefined;
 }
 
 export function AccountScreen({ user, onLogout, onConnect, onUpload }: {
@@ -53,17 +53,16 @@ export function AccountScreen({ user, onLogout, onConnect, onUpload }: {
       <Text style={ui.heading} accessibilityRole="header">Privacy</Text>
       <View style={ui.form}>
         <View style={ui.between}>
-          <Text style={ui.title}>Optional cloud AI</Text>
-          <Switch accessibilityLabel="Optional cloud AI" value={current?.enabled ?? false}
+          <Text style={ui.title}>AI assistance</Text>
+          <Switch accessibilityLabel="AI assistance" value={current?.enabled ?? false}
             disabled={busy || !!error || !current || (!current.available && !current.enabled)}
             trackColor={{ true: colors.positive }} onValueChange={update} />
         </View>
-        <Text style={ui.detail}>When on, Woney can share anonymous request types and broad patterns with an AI provider for chart and category suggestions. Your prompts, documents and transaction amounts stay out of those requests.</Text>
-        <Text style={ui.detail}>When off, you can still chat with Woney, change views with local prompts and use all manual controls.</Text>
+        {current && <Text style={ui.detail}>{aiDisclosure(current)}</Text>}
+        <Text style={ui.detail}>Woney calculates your totals. Chat and filters still work with suggestions off.</Text>
         <Notice message={error} retry={refresh} />
         {!error && <Text style={ui.caption} accessibilityLiveRegion="polite">
-          {busy ? "Checking settings…" : !current?.available ? "Cloud AI is currently unavailable." :
-            current.enabled ? "Cloud AI is on." : "Cloud AI is off."}
+          {busy ? "Checking settings…" : current?.enabled ? "Suggestions are on." : "Suggestions are off."}
         </Text>}
       </View>
       {onConnect && <Action secondary label="Manage connections" onPress={onConnect} />}

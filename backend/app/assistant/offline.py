@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
@@ -147,8 +148,54 @@ def _balances(net: dict, details: bool) -> list[str]:
     return lines
 
 
-def format_offline_reply(intent: str, args: dict, results: dict[str, str]) -> str:
+@dataclass(frozen=True)
+class OfflineReply:
+    text: str
+    data: dict[str, Any]
+    narrowed: bool
+
+
+def prepare_reply(intent: str, args: dict, results: dict[str, str]) -> OfflineReply:
+    """Keep the local answer and any optional suggestion on the same selection."""
     data = {name: json.loads(raw) for name, raw in results.items()}
+    label = ""
+    narrowed = False
+    if "get_spending_summary" in data:
+        rows = [r for r in data["get_spending_summary"] if r["currency"] == args["currency"]]
+        count = len(rows)
+        if intent in _CATEGORIES:
+            label = intent
+            rows = [
+                r for r in rows
+                if any(word in r["name"].lower() for word in _CATEGORIES[intent])
+            ]
+        elif intent in {"merchants", "spending"}:
+            question = args.get("question", "")
+            match = args.get("merchant") or max(
+                (r["name"] for r in rows if re.search(
+                    r"(?<!\w)" + re.escape(r["name"].lower()) + r"(?!\w)", question
+                )), key=len, default=None,
+            )
+            if match:
+                label = match
+                rows = [r for r in rows if r["name"] == match]
+            elif intent == "merchants" and re.search(r"\bat\b", question):
+                label = "matching merchant"
+                rows = []
+            elif intent == "spending" and re.search(r"\b(?:spend(?:ing)?|spent)\b.*\bon\s+\S", question):
+                # An unrecognized subject must never fall through to the entire household.
+                label = "matching"
+                rows = []
+        data["get_spending_summary"] = rows
+        narrowed = len(rows) < count
+    return OfflineReply(_format_reply(intent, args, data, label), data, narrowed)
+
+
+def format_offline_reply(intent: str, args: dict, results: dict[str, str]) -> str:
+    return prepare_reply(intent, args, results).text
+
+
+def _format_reply(intent: str, args: dict, data: dict[str, Any], spending_label: str) -> str:
     currency, days = args["currency"], args["days"]
     period = args.get("period") or (f"the last {days} days" if days > 1 else "today")
     if intent == "help":
@@ -201,27 +248,8 @@ def format_offline_reply(intent: str, args: dict, results: dict[str, str]) -> st
             if income:
                 lines.append(f"Net cash flow was {net / income:.1%} of income.")
     if "get_spending_summary" in data:
-        rows = [r for r in data["get_spending_summary"] if r["currency"] == currency]
-        if intent in _CATEGORIES:
-            rows = [
-                r for r in rows
-                if any(word in r["name"].lower() for word in _CATEGORIES[intent])
-            ]
-        label = intent if intent in _CATEGORIES else ""
-        if intent in {"merchants", "spending"}:
-            # Use only locally matched names. A missing merchant must never yield all spending.
-            question = args.get("question", "")
-            match = args.get("merchant") or max(
-                (r["name"] for r in rows if re.search(
-                    r"(?<!\w)" + re.escape(r["name"].lower()) + r"(?!\w)", question
-                )), key=len, default=None,
-            )
-            if match:
-                rows = [r for r in rows if r["name"] == match]
-                label = match
-            elif intent == "merchants" and re.search(r"\bat\b", question):
-                return f"No matching merchant spending recorded in {currency} for {period}."
-        subject = f"{label} spending" if label else "spending"
+        rows = data["get_spending_summary"]
+        subject = f"{spending_label} spending" if spending_label else "spending"
         if lines:
             lines.append("")
         if not rows:
@@ -230,7 +258,7 @@ def format_offline_reply(intent: str, args: dict, results: dict[str, str]) -> st
             amount = sum(Decimal(row["amount"]) for row in rows)
             heading = subject[0].upper() + subject[1:]
             lines.append(f"{heading} for {period} was {_money(amount, currency)}.")
-            if not label:
+            if not spending_label:
                 for row in sorted(rows, key=lambda r: Decimal(r["amount"]), reverse=True)[:5]:
                     lines.append(f"{row['name']}   {_money(row['amount'], currency)}")
     return "\n".join(lines)

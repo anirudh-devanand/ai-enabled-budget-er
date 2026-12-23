@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assistant.service import provider_for_user
 from app.connections.models import Transaction
+from app.core.config import get_settings
 from app.core.llm import CategorySignal
 from app.core.security import decrypt_field
 from app.enrichment.models import Category, CategoryRule, TransactionEnrichment
@@ -22,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 class Suggestion(BaseModel):
     category_id: uuid.UUID | None
-    source: Literal["rule", "local", "model"]
+    source: Literal["rule", "local", "model", "preset"]
 
 
 # Most specific patterns first. Only the fixed kind and recurring flag can leave Woney.
@@ -115,7 +116,8 @@ async def suggest_category(
                 try:
                     choice = await client.category(CategorySignal(kind=kind, recurring=recurring))
                     if choice and choice.category in options:
-                        slug, source = choice.category, "model"
+                        slug = choice.category
+                        source = "preset" if get_settings().suggestion_provider == "presets" else "model"
                 except Exception:
                     logger.warning("Category suggestion unavailable, using local rules")
     elif transaction.amount >= 0 and slug != "transfers":
