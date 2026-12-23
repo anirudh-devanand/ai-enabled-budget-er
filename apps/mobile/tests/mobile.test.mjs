@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { allowCloudAI, cashReportRows, connectUrl, dayLabel, flowCurrencies, initialRowSelection, isInvestment, outdated, statementType, syncedAt, validGoalAmount } from "../src/mobile.ts";
+import { allowCloudAI, bankSyncLabel, manageBanksUrl, cashReportRows, connectUrl, dayLabel, flowCurrencies, initialRowSelection, isInvestment, outdated, statementType, syncedAt, validGoalAmount } from "../src/mobile.ts";
 import { analyzeView, assistantReportPrompt, defaultView, parseViewPrompt } from "../../../packages/api-client/src/explore.ts";
 import { money, passwordScore } from "../src/theme.ts";
 
@@ -174,4 +174,17 @@ test("Insights and Assistant exclude investment activity, including uploads, bef
   const usd = parseViewPrompt(assistantReportPrompt("Uber Eats vs other restaurants in USD"), view);
   assert.equal(analyzeView(rows, usd).sankey.spending_total, 17);
   await assert.rejects(cashReportRows({ ...source, async listAccounts() { throw new Error("offline"); } }, "synthetic"), /offline/);
+});
+
+test("bank management opens the account section without credentials and never labels a revoked bank current", () => {
+  assert.equal(manageBanksUrl(), "https://woneyai.vercel.app/account#connections");
+  assert.equal(manageBanksUrl("https://woneyai.vercel.app/connect/"), manageBanksUrl());
+  assert.throws(() => manageBanksUrl("javascript:alert(1)"));
+  const now = new Date().toISOString();
+  assert.equal(bankSyncLabel("active", now), syncedAt(now));
+  assert.match(bankSyncLabel("disconnected", now), /^Disconnected/);
+  assert.doesNotMatch(bankSyncLabel("disconnected", now), /Updated/);
+  assert.match(bankSyncLabel("reauth", now), /^Sign in again/);
+  assert.match(bankSyncLabel("pending", null), /^Sync pending/);
+  assert.match(bankSyncLabel("error", now), /^Sync failed/);
 });

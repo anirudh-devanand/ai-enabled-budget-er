@@ -4,7 +4,7 @@ import { balanceGroups, defaultView, matchesLabel, type AccountResponse, type Ho
 import { ViewControls } from "../components/ViewControls";
 import { api } from "../api";
 import { Action, GoalLine, Icon, Link, Masked, Page, TransactionLine, ui } from "../components/Ledger";
-import { isInvestment, outdated, syncedAt } from "../mobile";
+import { bankSyncLabel, isInvestment, outdated } from "../mobile";
 import { colors, money } from "../theme";
 import { useData } from "./data";
 
@@ -26,7 +26,7 @@ export function HomeScreen({ household, onOpenConnect, onOpenGoals, onOpenActivi
       api.listHoldings(household.id).catch(() => null),
     ]);
     return {
-      accounts: accounts.filter((a) => !a.hidden),
+      accounts: accounts.filter((a) => !a.hidden && a.sync_status !== "disconnected"),
       transactions: list?.items,
       goals: goals?.filter((g) => g.status === "active").slice(0, 2),
       holdings: investments?.items.filter((h) => accounts.some((a) => a.id === h.account_id && !a.hidden)),
@@ -220,7 +220,7 @@ function AccountTile({ account, hidden }: { account: AccountResponse; hidden: bo
   const label = account.display_name || account.nickname || account.name;
   const meta = [account.institution_name || account.type, !hidden && account.masked_number && `•• ${account.masked_number}`]
     .filter(Boolean).join("  ");
-  const status = account.sync_status === "error" ? "Sync failed. " : account.sync_status === "pending" ? "Sync pending. " : "";
+  const warning = account.sync_status && account.sync_status !== "active";
   return (
     <View accessible style={styles.account}>
       <View style={[styles.accountIcon, { backgroundColor: investment ? "#DFECE5" : "#F5EDDD" }]}>
@@ -232,8 +232,8 @@ function AccountTile({ account, hidden }: { account: AccountResponse; hidden: bo
           {hidden ? <Masked /> : <Text style={ui.amount}>{availableAmount(account.balance, account.currency)}</Text>}
         </View>
         <Text style={ui.caption}>{meta}</Text>
-        <Text style={[ui.caption, { marginTop: 5 }, !!status && { color: colors.warning }]}>
-          {status}{syncedAt(account.last_synced_at)}
+        <Text style={[ui.caption, { marginTop: 5 }, !!warning && { color: colors.warning }]}>
+          {bankSyncLabel(account.sync_status, account.last_synced_at)}
         </Text>
       </View>
     </View>

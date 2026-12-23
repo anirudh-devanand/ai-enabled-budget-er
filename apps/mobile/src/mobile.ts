@@ -51,6 +51,20 @@ export function connectUrl(tab: ConnectTab, value?: string) {
   return `${base}/connect?tab=${tab}`;
 }
 
+export function manageBanksUrl(value?: string) {
+  const origin = new URL(connectUrl("plaid", value)).origin;
+  return origin + "/account#connections";
+}
+
+export function bankSyncLabel(status?: string, lastSync?: string | null) {
+  if (status === "disconnected") return "Disconnected. Your past activity is still available.";
+  if (status === "pending") return "Sync pending. Check back for the rest of your history.";
+  const when = lastSync ? " " + syncedAt(lastSync) : "";
+  if (status === "reauth") return "Sign in again to refresh this bank." + when;
+  if (status === "error") return "Sync failed. Try again in linked banks." + when;
+  return syncedAt(lastSync);
+}
+
 export function validGoalAmount(raw: string) {
   // The goal entry form supports CAD and USD with up to two decimal places.
   const amount = raw.trim().replace(",", ".");

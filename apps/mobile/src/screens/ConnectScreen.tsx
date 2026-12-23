@@ -3,8 +3,8 @@ import { AppState, Linking, Pressable, Text, View } from "react-native";
 import { defaultView, matchesLabel } from "@woney/api-client";
 import { ViewControls } from "../components/ViewControls";
 import { api } from "../api";
-import { Action, Icon, Notice, Page, ui } from "../components/Ledger";
-import { connectUrl, syncedAt, type ConnectTab } from "../mobile";
+import { Action, Icon, Link, Notice, Page, ui } from "../components/Ledger";
+import { bankSyncLabel, connectUrl, manageBanksUrl, type ConnectTab } from "../mobile";
 import { colors } from "../theme";
 import { useAction, useData } from "./data";
 
@@ -35,10 +35,12 @@ export function ConnectScreen({ householdId, onReturn, onHome, onUpload }: {
     return () => subscription.remove();
   }, [onReturn]);
 
-  function connect(tab: ConnectTab) {
+  function connect(tab: ConnectTab | "manage") {
     void opening.run(tab, async () => {
       setReturned(false);
-      const url = connectUrl(tab, process.env.EXPO_PUBLIC_WEB_URL);
+      const url = tab === "manage"
+        ? manageBanksUrl(process.env.EXPO_PUBLIC_WEB_URL)
+        : connectUrl(tab, process.env.EXPO_PUBLIC_WEB_URL);
       pending.current = true;
       await Linking.openURL(url);
     }, () => {
@@ -83,11 +85,15 @@ export function ConnectScreen({ householdId, onReturn, onHome, onUpload }: {
       }).map((connection) => (
         <View key={connection.id} style={ui.entry}>
           <Text style={ui.title}>{connection.institution_name || connection.provider}</Text>
-          <Text style={ui.detail}>{connection.status === "error" ? "Sync failed. Open your account on the website to reconnect."
-            : connection.status === "pending" ? "Sync pending" : syncedAt(connection.last_synced_at)}</Text>
+          <Text style={ui.detail}>{bankSyncLabel(connection.status, connection.last_synced_at)}</Text>
         </View>
       ))}
       {resource.data?.length === 0 && <Text style={ui.detail}>No connections yet. Choose a method above to get started.</Text>}
+      {resource.data?.some((c) => c.provider === "plaid" && c.status !== "disconnected") && (
+        <Link label={opening.pending === "manage" ? "Opening…" : "Manage linked banks"}
+          hint="Opens Woney in your browser to sync, reconnect or disconnect a bank"
+          disabled={opening.busy} onPress={() => connect("manage")} />
+      )}
       {returned && <Action label="View accounts" onPress={onHome} />}
       <Action label="Check connections" secondary busy={resource.busy} onPress={onReturn} />
     </Page>

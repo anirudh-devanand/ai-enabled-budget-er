@@ -163,7 +163,7 @@ export default function DashboardPage() {
         api.listHoldings(household),
       ]);
       if (request !== version.current) return;
-      const visible = accounts.filter((a) => !a.hidden);
+      const visible = accounts.filter((a) => !a.hidden && a.sync_status !== "disconnected");
       const ids = new Set(visible.map((a) => a.id));
       setData({
         user: me.id,
@@ -333,7 +333,9 @@ export default function DashboardPage() {
                               <small>
                                 {a.provider === "demo" ? "Demo" : a.institution_name || a.type}
                                 {a.masked_number && " ••" + a.masked_number}
-                                {needsSync(a) && " · Refresh needed"}
+                                {a.sync_status === "reauth" ? " · Sign in again in Account"
+                                  : a.sync_status === "pending" ? " · Sync pending"
+                                    : needsSync(a) && " · Refresh needed"}
                               </small>
                             </span>
                             <b>

@@ -56,6 +56,7 @@ const accounts = [
   {id:"d", name:"USD Savings", type:"savings", balance:"302.50", currency:"USD", provider:"demo"},
   {id:"e", name:"Hidden savings", hidden:true, balance:"490", currency:"CAD", provider:"demo"},
   {id:"f", name:"Statement", balance:null, currency:"CAD", provider:"csv"},
+  {id:"g", name:"Former bank", balance:null, currency:"CAD", provider:"plaid", sync_status:"disconnected"},
 ];
 
 async function fixtures(page: Page, activityOnly = false) {
@@ -114,6 +115,7 @@ test("separate balances, stale accounts, retry and persistent Home masking", asy
   await expect(ledger).toContainText("302.50");
   await expect(ledger).toContainText("out of date");
   await expect(page.getByText("Hidden savings")).toHaveCount(0);
+  await expect(page.getByText("Former bank")).toHaveCount(0);
   await expect(page.getByText("Activity only",{exact:true})).toBeVisible();
   await page.getByLabel("Cash flow currency").selectOption("USD");
   await expect(page.locator(".monthly-summary dd").first()).toContainText("USD");

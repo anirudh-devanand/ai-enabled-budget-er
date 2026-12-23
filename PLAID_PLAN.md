@@ -15,7 +15,7 @@ Rebuild the Plaid integration, deploy it, and connect one Canadian test bank in 
 | Task | Reason | Where | State |
 | --- | --- | --- | --- |
 | Confirm the Sandbox team and Transactions | Identify the intended environment | [Plaid Dashboard](https://dashboard.plaid.com/) | verified via the user and Build Kit |
-| Set the Sandbox pair and CA on the API | Enable authenticated requests | [Render](https://dashboard.render.com/) | reported_done by the operator, presence verified via readiness. Credentials require a successful Link exchange to validate |
+| Set the Sandbox pair and CA on the API | Enable authenticated requests | [Render](https://dashboard.render.com/) | verified on the approved API through a successful Sandbox Link, exchange and Canadian account import |
 | Register an OAuth return address | Required for OAuth institutions | [Plaid Dashboard](https://dashboard.plaid.com/) | not_applicable for the selected non-OAuth test institution |
 | Register a global webhook | Transaction updates use the per-Item URL sent at creation | [Plaid Dashboard](https://dashboard.plaid.com/) | not_applicable |
 
@@ -29,7 +29,11 @@ Rebuild the Plaid integration, deploy it, and connect one Canadian test bank in 
 
 ## Acceptance
 
-Round 1 covers the local API, migration, simulated bank lifecycles and browser scenarios. The deployed connection and final Build Kit verdict require separate live checks. A configured health flag alone does not validate the key pair.
+Round 1 passed the Build Kit structural checklist on December 23, 2026. The checklist evaluates the submitted evidence. The independent checks included a populated PostgreSQL upgrade, local HTTP lifecycles for two different households and browser recovery tests. The live Sandbox connection used regular Link on Woney with Tartan-Dominion. Render confirmed the exchange returned HTTP 201 and two verified webhook requests returned HTTP 204. Account showed the bank as active.
+
+The initial deployment reported a configured provider even though Plaid rejected the Sandbox credential pair. Reapplying the existing pair on the API fixed authentication. A configured health flag alone does not validate credentials. If this happens again, compare the environment and team through the provider dashboards without logging secrets.
+
+For mobile, use Connect to launch the same hosted flow. Manage linked banks opens the account page. The iOS and Android bundles were built and checked locally. A physical device remains a separate test.
 
 ## Maintenance
 
