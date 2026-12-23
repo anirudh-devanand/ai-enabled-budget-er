@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 class ConnectionCreateRequest(BaseModel):
     household_id: uuid.UUID
     # Flinks loginId or demo-seed:… token (legacy / QA path).
-    login_id: str = Field(min_length=8, max_length=128)
+    login_id: str = Field(min_length=8, max_length=128, repr=False)
 
 
 class PlaidLinkTokenRequest(BaseModel):
@@ -28,7 +28,7 @@ class FlinksPortalRequest(BaseModel):
 
 
 class FlinksPortalResponse(BaseModel):
-    portal_url: str | None
+    portal_url: str | None = Field(repr=False)
 
 
 class PlaidSandboxRequest(BaseModel):

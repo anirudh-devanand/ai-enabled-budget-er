@@ -73,7 +73,7 @@ async def test_flinks_flow_and_reconnect(client, register_payload, monkeypatch):
         return httpx.Response(
             200,
             json={
-                "Institution": "Fixture",
+                "Institution": "FlinksCapital",
                 "Accounts": [
                     {"Id": "one", "Title": "Checking", "Balance": {"Current": 31}, "Currency": "CAD"}
                 ],

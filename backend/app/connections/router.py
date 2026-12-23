@@ -575,12 +575,37 @@ async def flinks_portal(
         connection = await service.get_connection_for_user(db, body.connection_id, user.id)
         if not connection or connection.household_id != body.household_id or connection.provider != "flinks":
             raise HTTPException(404, "Flinks connection not found")
-        login_id = decrypt_secret(connection.login_id_encrypted)
+        if connection.status == "disconnected":
+            raise HTTPException(409, "This bank is disconnected.")
+        try:
+            login_id = FlinksProvider().decode(decrypt_secret(connection.login_id_encrypted)).login_id
+        except ProviderError:
+            raise HTTPException(409, "This connection uses a different Flinks instance.") from None
     response.headers["Cache-Control"] = "private, no-store"
     try:
         return FlinksPortalResponse(portal_url=await FlinksProvider().portal(login_id))
     except ProviderError as exc:
         raise HTTPException(503, str(exc)) from None
+
+
+@router.post("/flinks/{connection_id}/disconnect", response_model=ConnectionResponse)
+async def disconnect_flinks(
+    connection_id: uuid.UUID, user: CurrentUser, db: DbDep, request: Request,
+):
+    """Stop Woney sync without deleting anything from a shared Toolbox instance."""
+    await _require_mfa_enabled(user, db, request)
+    connection = await service.get_connection_for_user(db, connection_id, user.id)
+    if connection is None or connection.provider != "flinks":
+        raise HTTPException(404, "Flinks connection not found")
+    await _require_owner(db, user, connection.household_id)
+    if connection.status == "disconnected":
+        return connection
+    connection = await service.disconnect_bank(db, connection, expected="flinks")
+    await record_security_event(
+        db, event_type="flinks_disconnected", user_id=user.id, request=request,
+        meta={"connection_id": str(connection_id)}, commit=True,
+    )
+    return connection
 
 
 @router.post("/", response_model=ConnectionResponse, status_code=status.HTTP_201_CREATED)
@@ -595,21 +620,31 @@ async def create_connection(
     await _require_membership(db, user, body.household_id)
     await _require_owner(db, user, body.household_id)
     is_demo = body.login_id.startswith("demo-seed:")
-    if not is_demo and isinstance(provider, CompositeBankProvider):
+    is_flinks_link = not is_demo and isinstance(provider, CompositeBankProvider)
+    if is_flinks_link:
         if not get_settings().flinks_connect_url:
             raise HTTPException(503, "Flinks is unavailable. Import a statement instead.")
         try:
-            uuid.UUID(body.login_id)
+            login = FlinksProvider().bind(body.login_id)
         except ValueError:
             raise HTTPException(400, "Finish connecting with Flinks and try again.") from None
-    provider_name = "demo" if is_demo else "flinks"
-    connection = await service.create_connection(
-        db, body.household_id, body.login_id, provider=provider_name
-    )
+        connection = await service.link_flinks(
+            db, body.household_id, login, toolbox=get_settings().flinks_mode == "test"
+        )
+        if connection is None:
+            raise HTTPException(409, "flinks_duplicate")
+    else:
+        connection = await service.create_connection(
+            db, body.household_id, body.login_id, provider="demo" if is_demo else "flinks"
+        )
     try:
         connection = await service.sync_connection(db, connection, provider)
     except ProviderError as exc:
-        raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Bank sync failed: {exc}") from exc
+        if not is_flinks_link:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, f"Bank sync failed: {exc}") from exc
+        # Connect has already completed. Offer Sync or Reconnect on the saved
+        # connection instead of starting another round of bank authentication.
+        await db.refresh(connection)
     if not is_demo:
         await record_security_event(
             db,
@@ -665,7 +700,8 @@ async def resync_connection(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Connection not found")
     await _require_owner(db, user, connection.household_id)
     if connection.status == "disconnected":
-        raise HTTPException(409, "plaid_incompatible")
+        raise HTTPException(409, "plaid_incompatible" if connection.provider == "plaid"
+                            else "This bank is disconnected.")
     if connection.provider == "csv":
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,

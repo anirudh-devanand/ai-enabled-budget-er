@@ -537,6 +537,15 @@ export class WoneyClient {
     );
   }
 
+  disconnectFlinks(connectionId: string) {
+    return this.request<ConnectionResponse>(
+      "POST",
+      `/v1/connections/flinks/${encodeURIComponent(connectionId)}/disconnect`,
+      undefined,
+      { auth: true },
+    );
+  }
+
   previewDocument(input: DocumentInput) {
     return this.request<DocumentPreview>("POST", "/v1/connections/import/preview", documentForm(input), {
       auth: true,

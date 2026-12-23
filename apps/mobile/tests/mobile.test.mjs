@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { allowCloudAI, bankSyncLabel, manageBanksUrl, cashReportRows, connectUrl, dayLabel, flowCurrencies, initialRowSelection, isInvestment, outdated, statementType, syncedAt, validGoalAmount } from "../src/mobile.ts";
+import { allowCloudAI, bankSyncLabel, canManageBank, manageBanksUrl, cashReportRows, connectUrl, dayLabel, flowCurrencies, initialRowSelection, isInvestment, outdated, statementType, syncedAt, validGoalAmount } from "../src/mobile.ts";
 import { analyzeView, assistantReportPrompt, defaultView, parseViewPrompt } from "../../../packages/api-client/src/explore.ts";
 import { money, passwordScore } from "../src/theme.ts";
 
@@ -187,4 +187,13 @@ test("bank management opens the account section without credentials and never la
   assert.match(bankSyncLabel("reauth", now), /^Sign in again/);
   assert.match(bankSyncLabel("pending", null), /^Sync pending/);
   assert.match(bankSyncLabel("error", now), /^Sync failed/);
+});
+
+test("a household with only a Flinks link can open bank management", () => {
+  for (const status of ["pending", "active", "reauth", "error"]) {
+    assert.ok(canManageBank({ provider: "flinks", status }));
+  }
+  assert.equal(canManageBank({ provider: "flinks", status: "disconnected" }), false);
+  assert.equal(canManageBank({ provider: "demo", status: "active" }), false);
+  assert.ok(canManageBank({ provider: "plaid", status: "active" }));
 });

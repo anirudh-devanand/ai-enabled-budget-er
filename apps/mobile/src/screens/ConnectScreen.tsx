@@ -4,7 +4,7 @@ import { defaultView, matchesLabel } from "@woney/api-client";
 import { ViewControls } from "../components/ViewControls";
 import { api } from "../api";
 import { Action, Icon, Link, Notice, Page, ui } from "../components/Ledger";
-import { bankSyncLabel, connectUrl, manageBanksUrl, type ConnectTab } from "../mobile";
+import { bankSyncLabel, canManageBank, connectUrl, manageBanksUrl, type ConnectTab } from "../mobile";
 import { colors } from "../theme";
 import { useAction, useData } from "./data";
 
@@ -64,7 +64,8 @@ export function ConnectScreen({ householdId, onReturn, onHome, onUpload }: {
             style={({ pressed }) => [ui.row, ui.entry, !index && { borderTopWidth: 0 }, pressed && { opacity: 0.6 }]}>
             <View style={[ui.grow, { gap: 3 }]}>
               <Text style={ui.link}>{opening.pending === id ? "Opening…" : name}</Text>
-              <Text style={ui.detail}>{detail}</Text>
+              <Text style={ui.detail}>{id === "flinks" && mode === "test"
+                ? "Choose Flinks Capital for a simulated Canadian bank." : detail}</Text>
               <Text style={[ui.caption, mode !== "live" && { color: colors.warning }]}>
                 {mode === "live" ? "Configured for live connections" : mode === "test" ? "Test accounts only" :
                   status.busy ? "Checking availability…" : "Currently unavailable"}
@@ -89,7 +90,7 @@ export function ConnectScreen({ householdId, onReturn, onHome, onUpload }: {
         </View>
       ))}
       {resource.data?.length === 0 && <Text style={ui.detail}>No connections yet. Choose a method above to get started.</Text>}
-      {resource.data?.some((c) => c.provider === "plaid" && c.status !== "disconnected") && (
+      {resource.data?.some(canManageBank) && (
         <Link label={opening.pending === "manage" ? "Opening…" : "Manage linked banks"}
           hint="Opens Woney in your browser to sync, reconnect or disconnect a bank"
           disabled={opening.busy} onPress={() => connect("manage")} />

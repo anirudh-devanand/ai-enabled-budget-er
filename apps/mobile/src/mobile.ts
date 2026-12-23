@@ -51,6 +51,10 @@ export function connectUrl(tab: ConnectTab, value?: string) {
   return `${base}/connect?tab=${tab}`;
 }
 
+export function canManageBank(bank: {provider: string; status: string}) {
+  return (bank.provider === "plaid" || bank.provider === "flinks") && bank.status !== "disconnected";
+}
+
 export function manageBanksUrl(value?: string) {
   const origin = new URL(connectUrl("plaid", value)).origin;
   return origin + "/account#connections";

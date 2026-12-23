@@ -6,12 +6,13 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.connections import plaid_sync
+from app.connections.flinks import FlinksLogin, FlinksPending, FlinksProvider
 from app.connections.models import Account, BankConnection, Holding, Transaction
 from app.connections.plaid import PlaidProvider
 from app.connections.provider import BankProvider, ProviderError, ProviderHolding, ProviderSnapshot
 from app.core.security import decrypt_field, decrypt_secret, encrypt_field, encrypt_secret
 from app.enrichment.service import enrich_transactions
-from app.households.models import HouseholdMember
+from app.households.models import Household, HouseholdMember
 
 MAX_MASKED_DIGITS = 4
 
@@ -98,11 +99,45 @@ async def create_connection(
     return connection
 
 
+async def link_flinks(
+    db: AsyncSession, household_id: uuid.UUID, login: FlinksLogin, *, toolbox: bool,
+) -> BankConnection | None:
+    """Serialize the short check/insert, never the upstream call, per household."""
+    await db.scalar(select(Household.id).where(Household.id == household_id).with_for_update())
+    links = await db.scalars(select(BankConnection).where(
+        BankConnection.household_id == household_id,
+        BankConnection.provider == "flinks",
+        BankConnection.status != "disconnected",
+    ))
+    provider = FlinksProvider()
+    for existing in links:
+        try:
+            prior = provider.decode(decrypt_secret(existing.login_id_encrypted))
+        except ProviderError:
+            # A legacy or different-instance login is never sent to this instance.
+            continue
+        if prior.login_id == login.login_id:
+            return existing
+        if toolbox:
+            # The shared dummy institution can issue fresh IDs on every visit.
+            return None
+    return await create_connection(
+        db, household_id, login.encode(), provider="flinks",
+        institution_name="Flinks Capital" if toolbox else None,
+    )
+
+
 async def mark_plaid_disconnected(db: AsyncSession, connection: BankConnection) -> BankConnection:
+    return await disconnect_bank(db, connection, expected="plaid")
+
+
+async def disconnect_bank(
+    db: AsyncSession, connection: BankConnection, *, expected: str,
+) -> BankConnection:
     """Retain local history after removal or revocation, never reusable access."""
     await db.refresh(connection, with_for_update=True)
-    if connection.provider != "plaid":
-        raise ProviderError("This bank does not use Plaid.")
+    if connection.provider != expected or expected not in {"flinks", "plaid"}:
+        raise ProviderError("The bank connection has changed.")
     connection.login_id_encrypted = encrypt_secret("")
     connection.plaid_cursor = None
     connection.status = "disconnected"
@@ -119,13 +154,15 @@ async def sync_connection(
     *, plaid_warning_iat: int | None = None,
 ) -> BankConnection:
     is_plaid = connection.provider == "plaid"
-    if is_plaid:
+    is_flinks = connection.provider == "flinks"
+    if is_plaid or is_flinks:
         # Serialize the webhook, link and manual refresh paths per Item. Refresh
         # even a loaded ORM object to read the cursor committed by the last worker.
         await db.refresh(connection, with_for_update=True)
     if connection.status == "disconnected":
         raise ProviderError("This bank is disconnected.")
     delta = None
+    flinks_login = None
     try:
         if is_plaid:
             plaid = provider if isinstance(provider, PlaidProvider) else PlaidProvider()
@@ -140,12 +177,15 @@ async def sync_connection(
                 delta.status = "reauth"
             snapshot = delta.snapshot
         else:
-            snapshot = await provider.fetch_snapshot(decrypt_secret(connection.login_id_encrypted))
+            stored = decrypt_secret(connection.login_id_encrypted)
+            if is_flinks and stored.startswith("flinks:"):
+                flinks_login = FlinksProvider().decode(stored)
+            snapshot = await provider.fetch_snapshot(stored)
         # If account writes or enrichment fail, discard the entire batch
         # without expiring the other connections awaiting sync in this session.
         async with db.begin_nested():
             new_transactions = await _apply_snapshot(db, connection, snapshot, delta=delta)
-            if delta is None or len(new_transactions) <= 500:
+            if len(new_transactions) <= 500:
                 await enrich_transactions(db, connection.household_id, new_transactions)
             else:
                 for offset in range(0, len(new_transactions), 500):
@@ -154,16 +194,29 @@ async def sync_connection(
                     )
     except Exception as exc:
         code = exc.code if isinstance(exc, ProviderError) else None
+        if is_flinks and isinstance(exc, FlinksPending):
+            # Resume the same server job, even across a process restart.
+            connection.login_id_encrypted = encrypt_secret(exc.login.encode())
+            connection.status = "pending"
+            await db.commit()
+            return connection
+        if flinks_login and flinks_login.job:
+            connection.login_id_encrypted = encrypt_secret(flinks_login.clear_job().encode())
         if is_plaid and code == "PRODUCT_NOT_READY":
             connection.status = "pending"
             await db.commit()
             return connection
-        connection.status = "reauth" if is_plaid and code == "ITEM_LOGIN_REQUIRED" else "error"
+        needs_login = (is_plaid and code == "ITEM_LOGIN_REQUIRED") or (
+            is_flinks and code == "FLINKS_LOGIN_REQUIRED"
+        )
+        connection.status = "reauth" if needs_login else "error"
         await db.commit()
         await db.refresh(connection)
         if isinstance(exc, ProviderError):
             raise
         raise ProviderError("Could not refresh this connection. Try syncing again.") from exc
+    if flinks_login and flinks_login.job:
+        connection.login_id_encrypted = encrypt_secret(flinks_login.clear_job().encode())
     connection.institution_name = snapshot.institution_name
     connection.status = delta.status if delta else "active"
     connection.last_synced_at = datetime.now(UTC)

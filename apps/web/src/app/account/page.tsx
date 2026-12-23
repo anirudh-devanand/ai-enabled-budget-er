@@ -163,14 +163,15 @@ export default function AccountPage() {
     }
   }, [bankLoad]);
 
-  async function updateBank(connectionId: string, disconnect = false) {
+  async function updateBank(connection: ConnectionResponse, disconnect = false) {
     if (syncingId) return;
+    const connectionId = connection.id;
     setSyncingId(connectionId);
     setBankError(null);
     try {
-      const updated = disconnect
-        ? await api.disconnectPlaid(connectionId)
-        : await api.syncConnection(connectionId);
+      const updated = !disconnect ? await api.syncConnection(connectionId)
+        : connection.provider === "flinks" ? await api.disconnectFlinks(connectionId)
+          : await api.disconnectPlaid(connectionId);
       setConnections((prev) => prev.map((c) => c.id === connectionId ? updated : c));
       setDisconnectId(null);
       setToast(disconnect ? "Bank disconnected" : updated.status === "active" ? "Accounts refreshed" : null);
@@ -589,34 +590,37 @@ export default function AccountPage() {
                     <button className="btn btn-ghost" type="button" disabled={!!syncingId}
                       onClick={() => { setDisconnectId(null); setBankError(null); }}>Cancel</button>
                     <button className="btn btn-primary" type="button" disabled={!!syncingId}
-                      onClick={() => updateBank(c.id, true)}>
+                      onClick={() => updateBank(c, true)}>
                       {syncingId === c.id ? "Disconnecting…" : "Confirm disconnect"}
                     </button>
                   </>
                 ) : (
                   <>
-                    {c.status === "reauth" && c.provider === "plaid" ? (
+                    {(c.status === "reauth" && c.provider === "plaid") ||
+                      (c.provider === "flinks" && (c.status === "reauth" || c.status === "error")) ? (
                       <Link
                         className="btn btn-primary"
                         href={reconnectPath({
                           connectionId: c.id, householdId: c.household_id,
-                          institutionName: c.institution_name, code: "ITEM_LOGIN_REQUIRED",
+                          institutionName: c.institution_name,
+                          code: c.provider === "flinks" ? "FLINKS_LOGIN_REQUIRED" : "ITEM_LOGIN_REQUIRED",
                         })}
                       >
-                        Reconnect with Plaid
+                        Reconnect with {c.provider === "flinks" ? "Flinks" : "Plaid"}
                       </Link>
-                    ) : (
+                    ) : null}
+                    {c.status !== "reauth" && (
                       <button
                         type="button"
                         className="btn btn-ghost"
                         disabled={c.provider === "csv" || !!syncingId}
                         title={c.provider === "csv" ? "Uploaded documents can’t re-sync" : "Refresh accounts"}
-                        onClick={() => updateBank(c.id)}
+                        onClick={() => updateBank(c)}
                       >
                         {syncingId === c.id ? "Syncing…" : "Sync"}
                       </button>
                     )}
-                    {c.provider === "plaid" && (
+                    {(c.provider === "plaid" || c.provider === "flinks") && (
                       <button type="button" className="btn btn-ghost" disabled={!!syncingId}
                         onClick={() => { setDisconnectId(c.id); setBankError(null); }}>
                         Disconnect
@@ -626,14 +630,18 @@ export default function AccountPage() {
                 )}
               </div>
             )}
-            {c.provider === "plaid" && (
+            {(c.provider === "plaid" || c.provider === "flinks") && (
               <div className="bank-guidance" role="status">
                 {disconnectId === c.id
-                  ? "Disconnect this bank? Woney will stop syncing it and keep your imported accounts and transactions."
+                  ? c.provider === "flinks"
+                    ? "Woney will stop syncing and forget this bank login. Your past activity stays in Woney. This won’t delete records at Flinks."
+                    : "Disconnect this bank? Woney will stop syncing it and keep your imported accounts and transactions."
                   : c.status === "pending"
                     ? "Bank linked. Transactions are still being prepared. Choose Sync in a few minutes."
                     : c.status === "error"
-                      ? "Your bank is linked. Choose Sync to retry the import."
+                      ? c.provider === "flinks"
+                        ? "Choose Sync to retry the import. If it fails again, reconnect with Flinks."
+                        : "Your bank is linked. Choose Sync to retry the import."
                       : c.status === "disconnected"
                         ? "Sync stopped. Previously imported accounts and transactions are still available."
                         : null}

@@ -429,10 +429,12 @@ function ConnectInner() {
                 />
               ) : banks ? (
                 <FlinksConnect
+                  key={`${householdId}:${reconnectId}:${banks.flinks_mode}`}
                   householdId={householdId}
                   connectionId={reconnectId ?? undefined}
                   status={banks}
-                  onDone={() => router.replace("/dashboard")}
+                  onBusy={setMethodBusy}
+                  onDone={(bank) => router.replace(bank.status === "active" ? "/dashboard" : "/account#connections")}
                 />
               ) : (
                 status !== "error" && <p role="status">Checking Flinks availability…</p>

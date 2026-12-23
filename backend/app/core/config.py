@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     # Shared secret for cron/batch ops (X-Ops-Token). Required in production for /v1/ops/*.
     ops_token: str | None = None
 
-    # Flinks (legacy / enterprise). Kept for the provider interface; not required.
+    # Flinks Connect uses distinct Toolbox and private instance credentials.
     flinks_base_url: str = "https://toolbox-api.private.fin.ag"
     flinks_customer_id: str = "43387ca6-0391-4c82-857d-70d95f087ecb"
     flinks_auth_key: str | None = None
@@ -161,7 +161,12 @@ class Settings(BaseSettings):
     def flinks_connect_url(self) -> str | None:
         base = self.flinks_base_url.strip().rstrip("/").lower()
         match = re.fullmatch(r"https://([a-z0-9-]+)-api\.private\.fin\.ag", base)
-        if not (match and self.flinks_auth_key and self.flinks_api_key and self.flinks_customer_id.strip()):
+        if not (
+            match and self.flinks_auth_key and self.flinks_api_key
+            and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",
+                             self.flinks_customer_id.strip(), flags=re.I)
+            and self.flinks_days_of_transactions in {"Days90", "Days365"}
+        ):
             return None
         return f"https://{match[1]}-iframe.private.fin.ag/v2/"
 
@@ -169,7 +174,7 @@ class Settings(BaseSettings):
     def flinks_mode(self) -> str:
         if not (url := self.flinks_connect_url):
             return "disabled"
-        return "test" if url.startswith("https://toolbox-") else "live"
+        return "test" if url == "https://toolbox-iframe.private.fin.ag/v2/" else "live"
 
     @field_validator("plaid_env", mode="before")
     @classmethod

@@ -25,4 +25,16 @@ All requests require authentication, MFA and household membership. Only househol
 
 For Flinks, configure `WONEY_FLINKS_BASE_URL`, `WONEY_FLINKS_CUSTOMER_ID`, `WONEY_FLINKS_AUTH_KEY` and `WONEY_FLINKS_API_KEY` on the API. The toolbox instance is for test connections only. The web app needs the provider iframe permitted in its content security policy. Follow [Flinks authentication](https://docs.flinks.com/guides/connect/authentication-reference) and the [reconnect guide](https://docs.flinks.com/guides/connect/resume-and-reconnect) for the correct instance and permissions. The server obtains a new short-lived token for the iframe and another for authorization. The API key is used only for data requests. Never log iframe URLs, event payloads or bank identifiers.
 
+### Test a Canadian Flinks connection
+
+Use the [official Toolbox table](https://docs.flinks.com/guides/getting-started/testing-environments) for all four server settings. The Dashboard Sandbox is only a preview. Toolbox is a shared public environment. Use synthetic information only. Choose Days90 or Days365 for WONEY_FLINKS_DAYS_OF_TRANSACTIONS. The default requests up to a year.
+
+1. Confirm the API reports Flinks test mode. As an MFA-enabled household owner, open Connect and select Flinks. On mobile, the bank flow opens in your browser.
+2. Choose Flinks Capital and use a [published test user](https://docs.flinks.com/guides/connect/flinks-connect/test-users). Finish in the bank window. Woney reads the returned login reference from the widget message and keeps it encrypted with the issuing instance. The account request excludes identity fields and KYC.
+3. In Account, review the bank status. A pending import can resume with Sync. The server reuses the job for up to 30 minutes, then requests a fresh cached session. If the provider needs a new sign-in, choose Reconnect. Toolbox allows one active Flinks test bank per household in Woney.
+4. Filter Activity by one Flinks account. In Insights select the same account, dates and currency. Compare the posted rows and totals after two syncs. Sync reads the latest data aggregated by Flinks. It does not trigger a live bank login.
+5. Disconnect stops Woney sync, forgets the login and removes current balances while keeping past activity. It does not delete provider records on the shared instance. Avoid importing the same history again under a new login after disconnecting.
+
+A change of instance or customer requires a fresh link. Woney will not send a login saved under one instance to another. Old links without an issuing instance also require a fresh link. Before any production rollout, review private instance provisioning, retention and upstream consent revocation separately.
+
 Use [the deployment checklist](deploy.md) for Plaid and SnapTrade. A provider mode or successful mock test alone cannot confirm a live connection.

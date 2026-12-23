@@ -50,7 +50,7 @@ async def sync_all_connections(
         .where(
             or_(
                 BankConnection.status.in_(["active", "error"]),
-                and_(BankConnection.provider == "plaid", BankConnection.status == "pending"),
+                and_(BankConnection.provider.in_(["plaid", "flinks"]), BankConnection.status == "pending"),
             ),
             BankConnection.provider != "csv",
         )
