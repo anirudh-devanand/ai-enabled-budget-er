@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { allowCloudAI, bankSyncLabel, canManageBank, manageBanksUrl, cashReportRows, connectUrl, dayLabel, flowCurrencies, initialRowSelection, isInvestment, outdated, statementType, syncedAt, validGoalAmount } from "../src/mobile.ts";
+import "../../../packages/api-client/tests/budgetDraft.test.mjs";
+import { allowCloudAI, bankSyncLabel, canManageBank, manageBanksUrl, cashReportRows, connectUrl, dayLabel, flowCurrencies, initialRowSelection, isInvestment, monthlyTargets, outdated, statementType, syncedAt, validGoalAmount } from "../src/mobile.ts";
 import { analyzeView, assistantReportPrompt, defaultView, parseViewPrompt } from "../../../packages/api-client/src/explore.ts";
 import { aiDisclosure, aiProviderName, normalizePrompt, recordViewSource, splitReply, suggestionLabel, viewSourceText } from "../../../packages/api-client/src/assistant.ts";
 import { money, passwordScore } from "../src/theme.ts";
@@ -78,6 +79,24 @@ test("goal inputs reject confusing grouping, negative numbers, zero and excess d
   assert.equal(validGoalAmount(" 12,90 "), "12.90");
   assert.equal(validGoalAmount("5"), "5");
   assert.equal(validGoalAmount("0.01"), "0.01");
+});
+
+test("budget search includes split labels while actuals and remaining amounts stay at category level", () => {
+  const target = { category_id: "dining", target: "120.00", actual: "40.32", remaining: "79.68" };
+  const other = { category_id: "food", target: "200.00", actual: "80.00", remaining: "120.00" };
+  const allocations = [
+    { category_id: "dining", label: "Work lunches", amount: "80.00" },
+    { category_id: "food", label: "Groceries", amount: "200.00" },
+    { category_id: "dining", label: "Date night", amount: "40.00" },
+  ];
+  const names = { dining: "Restaurants", food: "Groceries" };
+  const rows = monthlyTargets({ categories: [target, other], allocations }, names);
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows[0], { ...target, name: "Restaurants", breakdown: [allocations[0], allocations[2]],
+    search: "Restaurants Work lunches Date night" });
+  assert.deepEqual(rows[1].breakdown, []);
+  assert.deepEqual(monthlyTargets({ categories: [other] }, names), [rows[1]]);
+  assert.deepEqual(monthlyTargets(null, names), []);
 });
 
 test("registration feedback includes length, casing and number or symbol", () => {

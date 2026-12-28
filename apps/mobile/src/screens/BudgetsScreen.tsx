@@ -1,13 +1,14 @@
 import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
-import { defaultView, matchesLabel, type BudgetDetailResponse, type BudgetResponse } from "@woney/api-client";
+import { ApiError, defaultView, matchesLabel, type BudgetDetailResponse, type BudgetResponse } from "@woney/api-client";
 import { api } from "../api";
 import { Action, Choice, Field, Link, Notice, Progress, ui } from "../components/Ledger";
 import { Segments, ViewControls } from "../components/ViewControls";
-import { dayLabel, validGoalAmount } from "../mobile";
+import { dayLabel, monthlyTargets, validGoalAmount } from "../mobile";
 import { colors, money } from "../theme";
 import { failure, outcomeUnknown, useAction, useData } from "./data";
 import { Amounts } from "./InsightsScreen";
+import { BudgetBuilder } from "./BudgetBuilder";
 
 export function BudgetsScreen({ householdId, currency, budgets, budget, onSelect, onChanged, disabled }: {
   householdId: string; currency: string; budgets: BudgetResponse[]; budget?: BudgetDetailResponse | null;
@@ -19,16 +20,25 @@ export function BudgetsScreen({ householdId, currency, budgets, budget, onSelect
   const [category, setCategory] = useState("");
   const [target, setTarget] = useState("");
   const [editing, setEditing] = useState(false);
+  const [building, setBuilding] = useState(false);
   const initial = { ...defaultView(currency, 0), chart: "list" as const };
   const [view, setView] = useState<ReturnType<typeof defaultView>>(initial);
   const action = useAction();
   const locked = disabled || action.busy || uncertain;
   const names = Object.fromEntries((categories.data ?? []).map((c) => [c.id, c.name]));
-  const rows = (budget?.categories ?? []).map((row) => ({ ...row, name: names[row.category_id] ?? "Category" }))
-    .filter((row) => matchesLabel(row.name, view.query) && (!view.exclude || !matchesLabel(row.name, view.exclude)) &&
+  const targets = monthlyTargets(budget, names);
+  const splitTarget = targets.some((row) => row.category_id === category && row.breakdown.length > 1);
+  const revisedTotal = targets.reduce(
+    (sum, row) => row.category_id === category ? sum : sum + Math.round(Number(row.target) * 100),
+    Math.round(Number(validGoalAmount(target)) * 100),
+  );
+  const builderLocked = locked || categories.busy || !categories.data?.length || !!categories.error;
+  const rows = targets
+    .filter((row) => matchesLabel(row.search, view.query) && (!view.exclude || !matchesLabel(row.search, view.exclude)) &&
       (view.status !== "over" || Number(row.remaining) < 0));
 
   function failed(error: unknown) {
+    if (error instanceof ApiError && error.status === 409) return "Open the Sankey builder to edit this target.";
     if (outcomeUnknown(error)) {
       setUncertain(true);
       onChanged();
@@ -48,6 +58,7 @@ export function BudgetsScreen({ householdId, currency, budgets, budget, onSelect
   }
 
   function save() {
+    if (splitTarget) return;
     const amount = validGoalAmount(target);
     if (!amount || !category || !budget) return action.setError("Choose a category and enter a positive amount.");
     void action.run("save", async () => {
@@ -67,6 +78,19 @@ export function BudgetsScreen({ householdId, currency, budgets, budget, onSelect
         <Choice key={item.id} label={`${item.name} (${budgets.length - i})`} selected={item.id === budget?.id}
           disabled={locked || editing} onPress={() => { onSelect(item.id); setNotice(""); }} />
       ))}</View>}
+      {!editing && <Action label="Sankey builder"
+        hint="Set your monthly total, then split and label allocations."
+        disabled={builderLocked}
+        onPress={() => { setNotice(""); action.setError(""); setBuilding(true); }} />}
+      {building && <BudgetBuilder householdId={householdId} currency={currency} budget={budget} names={names}
+        onClose={(refresh) => { setBuilding(false); if (refresh) onChanged(); }}
+        onSaved={(saved) => {
+          setBuilding(false);
+          onSelect(saved.id);
+          setNotice("Monthly budget saved.");
+          setView(initial);
+          onChanged();
+        }} />}
       {budget && <>
         <Text style={ui.heading} accessibilityRole="header">Monthly targets</Text>
         {budget.period_start && budget.period_end && <Text style={ui.detail}>
@@ -74,7 +98,7 @@ export function BudgetsScreen({ householdId, currency, budgets, budget, onSelect
         </Text>}
         <Segments value={view.chart} values={["list", "bar", "pie"] as const}
           onChange={(chart) => setView({ ...view, chart })} />
-        <ViewControls scope="budget" value={view} labels={Object.values(names)} reset={initial}
+        <ViewControls scope="budget" value={view} labels={[...Object.values(names), ...targets.flatMap((t) => t.breakdown.map((p) => p.label))]} reset={initial}
           onChange={setView} disabled={locked} />
         {view.chart !== "list" && <Amounts currency={currency} pie={view.chart === "pie"} title="Target amounts"
           values={rows.map((row) => ({ name: row.name, amount: row.target }))} />}
@@ -92,6 +116,12 @@ export function BudgetsScreen({ householdId, currency, budgets, budget, onSelect
                 </View>
                 <Progress value={percent} label={c.name} danger={over} />
                 <Text style={ui.detail}>{money(c.actual, currency)} of {money(c.target, currency)}</Text>
+                {c.breakdown.map((part) => (
+                  <View accessible key={part.label} style={ui.between}>
+                    <Text style={[ui.detail, { flexShrink: 1 }]}>{part.label}</Text>
+                    <Text style={[ui.detail, { fontVariant: ["tabular-nums"] }]}>{money(part.amount, currency)}</Text>
+                  </View>
+                ))}
               </View>
             );
           })}
@@ -102,13 +132,23 @@ export function BudgetsScreen({ householdId, currency, budgets, budget, onSelect
             {categories.data?.map((c) => <Choice key={c.id} label={c.name} selected={category === c.id} disabled={action.busy}
               onPress={() => {
                 setCategory(c.id);
-                setTarget(budget.categories.find((b) => b.category_id === c.id)?.target ?? "");
+                setTarget(String(budget.categories.find((b) => b.category_id === c.id)?.target ?? ""));
                 action.setError("");
               }} />)}
           </View>
-          <Field label={`Monthly target in ${currency}`} value={target} editable={!action.busy}
-            keyboardType="decimal-pad" onChangeText={setTarget} />
-          <Action label="Save target" onPress={save} disabled={locked} busy={action.pending === "save"} />
+          {splitTarget ? <>
+            <Text style={ui.detail}>Edit this category’s splits in the Sankey builder.</Text>
+            <Action label="Sankey builder" disabled={builderLocked} onPress={() => {
+              setEditing(false);
+              setBuilding(true);
+            }} />
+          </> : <>
+            <Field label={`Monthly target in ${currency}`} value={target} editable={!action.busy}
+              keyboardType="decimal-pad" onChangeText={setTarget} />
+            {category && budget.planned_amount && revisedTotal > Math.round(Number(budget.planned_amount) * 100) &&
+              <Text style={ui.detail}>This raises your monthly total to {money(revisedTotal / 100, currency)}.</Text>}
+            <Action label="Save target" onPress={save} disabled={locked} busy={action.pending === "save"} />
+          </>}
           <Link label="Cancel" disabled={action.busy} onPress={() => { setEditing(false); action.setError(""); }} />
         </View> : <Action label="Set category target" onPress={() => {
           setEditing(true); setCategory(""); setTarget(""); setNotice("");
@@ -117,7 +157,7 @@ export function BudgetsScreen({ householdId, currency, budgets, budget, onSelect
       <Notice message={action.error} />
       {uncertain && <Link label="I’ve checked the budget" disabled={disabled}
         onPress={() => { setUncertain(false); action.setError(""); }} />}
-      {!budget && !disabled && <Action label="Start a blank budget" onPress={() => create(false)} disabled={locked} />}
+      {!budget && !disabled && <Action secondary label="Start a blank budget" onPress={() => create(false)} disabled={locked} />}
       {!editing && <Action secondary label={budget ? "Create another budget from history" : "Use 90 days of spending"}
         disabled={locked} busy={action.pending === "create"} onPress={() => create(true)} />}
     </>

@@ -10,6 +10,7 @@ import type {
   AccountDetailResponse,
   AccountResponse,
   BudgetDetailResponse,
+  BudgetPlanRequest,
   BudgetResponse,
   CategoryResponse,
   ConnectionResponse,
@@ -778,6 +779,10 @@ export class WoneyClient {
     return this.request<BudgetDetailResponse>("GET", `/v1/budgets/${budgetId}`, undefined, {
       auth: true,
     });
+  }
+
+  saveBudgetPlan(plan: BudgetPlanRequest) {
+    return this.request<BudgetDetailResponse>("POST", "/v1/budgets/plan", plan, { auth: true });
   }
 
   getNetWorth(householdId: string, currency = "CAD") {

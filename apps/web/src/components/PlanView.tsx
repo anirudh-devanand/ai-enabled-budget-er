@@ -39,7 +39,7 @@ export function PlanView({
   change: (v: ViewSpec) => void;
   labels: string[];
   groups: Record<string, NamedAmount[]>;
-  totals: { currency: string; target: number; current: number }[];
+  totals: { currency: string; target: number; current: number; planned?: number }[];
 }) {
   const filters = goals
     ? [
@@ -61,15 +61,16 @@ export function PlanView({
   }
   return (
     <section className="plan-view">
-      {totals.map(({ currency, target, current }) => {
+      {totals.map(({ currency, target, current, planned }) => {
         const left = target - current;
+        const unassigned = !view.query && !view.status && planned != null ? planned - target : 0;
         return (
           <section key={currency} className="tile plan-total">
             <div>
               <div>
                 <span>
                   {view.query || view.status ? "Filtered · " : ""}
-                  {goals ? "Remaining to fund" : left >= 0 ? "Left to spend" : "Over budget"}
+                  {goals ? "Remaining to fund" : left < 0 ? "Over budget" : unassigned ? "Left in targets" : "Left to spend"}
                 </span>
                 <strong>{formatMoney(Math.abs(left) / 100, currency)}</strong>
               </div>
@@ -83,6 +84,11 @@ export function PlanView({
               max={Math.max(1, target)}
               value={Math.max(0, current)}
             />
+            {unassigned > 0 && planned != null && (
+              <p className="muted">
+                {formatMoney(unassigned / 100, currency)} unassigned from {formatMoney(planned / 100, currency)}
+              </p>
+            )}
             {view.chart !== "list" && (
               <>
                 <h2>{goals ? "Goal targets" : "Budget allocation"}</h2>

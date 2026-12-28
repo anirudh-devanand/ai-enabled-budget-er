@@ -204,10 +204,28 @@ export interface BudgetCategoryStatus {
   rollover: boolean;
 }
 
+export interface BudgetAllocation {
+  category_id: string;
+  label: string;
+  amount: string;
+}
+
+export interface BudgetPlanRequest {
+  household_id: string;
+  currency: string;
+  budget_id: string | null;
+  revision: string | null;
+  planned_amount: string;
+  allocations: BudgetAllocation[];
+}
+
 export interface BudgetDetailResponse extends BudgetResponse {
   period_start: string | null;
   period_end: string | null;
   categories: BudgetCategoryStatus[];
+  revision?: string;
+  planned_amount?: string | null;
+  allocations?: BudgetAllocation[] | null;
 }
 
 export type GoalType = "save" | "debt_payoff" | "emergency_fund" | "custom";

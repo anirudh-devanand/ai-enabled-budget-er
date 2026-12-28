@@ -1,6 +1,7 @@
 "use client";
 
 import { PlanHeader, PlanView, initialPlan } from "@/components/PlanView";
+import { BudgetBuilder } from "@/components/BudgetBuilder";
 import { matchesLabel } from "@woney/api-client";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -21,11 +22,14 @@ export default function BudgetsPage() {
   const [versions, setVersions] = useState<BudgetResponse[]>([]);
   const [selected, choose] = useState("");
   const [category, pick] = useState("");
+  const [building, setBuilding] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [editing, edit] = useState(false);
   const [target, setTarget] = useState("");
   const currency = view.currency;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
   const [ready, setReady] = useState(false);
 
   const version = useRef(0);
@@ -43,12 +47,14 @@ export default function BudgetsPage() {
       const detail = match ? await api.getBudget(match.id) : null;
       if (version.current !== current) return;
       if (detail && detail.currency !== currency) throw new Error("Wrong currency");
+      setReadFailed(false);
       setHouseholdId(hid);
       setCatNames(Object.fromEntries(cats.map((c: CategoryResponse) => [c.id, c.name])));
       setVersions(list);
       setBudget(detail);
     } catch (err) {
       if (version.current !== current) return;
+      setReadFailed(true);
       if (isUnauthorized(err)) router.replace("/login");
       else setError(userFacingError(err, "Could not refresh your budgets."));
     } finally {
@@ -68,6 +74,7 @@ export default function BudgetsPage() {
     setError("");
     setBusy(true);
     try {
+      setSaved(false);
       const created = await api.createBudget(householdId, {
         propose: true,
         currency,
@@ -91,6 +98,7 @@ export default function BudgetsPage() {
     setBusy(true);
     setError("");
     try {
+      setSaved(false);
       const active = budget || (await api.createBudget(householdId, { currency }));
       if (!budget) setBudget(await api.getBudget(active.id));
       await api.setBudgetTarget(
@@ -110,9 +118,14 @@ export default function BudgetsPage() {
       setBusy(false);
     }
   }
+  const planned = budget?.planned_amount == null ? undefined : Math.round(Number(budget.planned_amount) * 100);
+  const nextTotal = (budget?.categories ?? []).reduce((sum, row) =>
+    sum + (row.category_id === category ? 0 : Math.round(Number(row.target) * 100)), Math.round(Number(target) * 100));
+  const splitTarget = (budget?.allocations?.filter(a => a.category_id === category).length ?? 0) > 1;
   const list = (budget?.categories ?? []).filter(
     (c) =>
-      matchesLabel(catNames[c.category_id] || "Category", view.query) &&
+      (matchesLabel(catNames[c.category_id] || "Category", view.query) ||
+        budget?.allocations?.some(a => a.category_id === c.category_id && matchesLabel(a.label, view.query))) &&
       (!view.status || Number(c.remaining) < 0),
   );
   if (view.sort === "largest") list.sort((a, b) => +b.target - +a.target);
@@ -124,7 +137,7 @@ export default function BudgetsPage() {
   const sum = (key: "target" | "actual") =>
     list.reduce((acc, c) => acc + Math.round(Number(c[key]) * 100), 0);
   return (
-    <AppShell householdId={householdId} onRefresh={load}>
+    <AppShell householdId={householdId} onRefresh={building ? undefined : load}>
       <PlanHeader>
         <div className="page-actions">
           <select
@@ -132,6 +145,7 @@ export default function BudgetsPage() {
             value={currency}
             disabled={busy || !ready}
             onChange={(e) => {
+              setSaved(false);
               setBudget(null);
               setVersions([]);
               choose("");
@@ -150,6 +164,7 @@ export default function BudgetsPage() {
               value={budget?.id ?? ""}
               disabled={!ready || busy}
               onChange={(e) => {
+                setSaved(false);
                 choose(e.target.value);
                 pick("");
                 setTarget("");
@@ -167,8 +182,17 @@ export default function BudgetsPage() {
           <button
             type="button"
             className="btn btn-primary"
+            aria-haspopup="dialog"
+            onClick={() => { setSaved(false); setBuilding(true); }}
+            disabled={busy || !ready || readFailed || !householdId || !Object.keys(catNames).length}
+          >
+            Sankey builder
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
             onClick={propose}
-            disabled={busy || !ready || !householdId}
+            disabled={busy || !ready || readFailed || !householdId}
           >
             {busy ? "Working…" : "Propose from history"}
           </button>
@@ -178,19 +202,36 @@ export default function BudgetsPage() {
             type="button"
             className="btn btn-ghost"
             aria-expanded={editing}
-            disabled={!ready || busy}
+            disabled={!ready || readFailed || busy}
             onClick={() => edit(!editing)}
           >
             {editing ? "Close" : "Edit targets"}
           </button>
         )}
       </PlanHeader>
-      {ready && (!budget || editing) && (
+      {building && householdId && (
+        <BudgetBuilder budget={budget} householdId={householdId} currency={currency} names={catNames}
+          close={(result, refresh) => {
+            setBuilding(false);
+            if (refresh) void load();
+            if (!result) return;
+            setBudget(result);
+            setSaved(true);
+            setError("");
+            if (!budget) choose(result.id);
+            pick("");
+            setTarget("");
+            edit(false);
+            change(initialPlan(currency));
+          }} />
+      )}
+      {saved && <p role="status">Monthly budget saved.</p>}
+      {ready && !readFailed && (!budget || editing) && (
         <form
           className="choice-row target-form"
           onSubmit={(e) => {
             e.preventDefault();
-            void saveTarget();
+            if (!splitTarget) void saveTarget();
           }}
         >
           <select
@@ -211,6 +252,7 @@ export default function BudgetsPage() {
             ))}
           </select>
           <input
+            disabled={splitTarget}
             aria-label="Monthly target"
             required
             type="number"
@@ -220,9 +262,13 @@ export default function BudgetsPage() {
             value={target}
             onChange={(e) => setTarget(e.target.value)}
           />
-          <button className="btn btn-ghost" disabled={busy || !category || !target}>
+          <button className="btn btn-ghost" disabled={busy || !category || !target || splitTarget}>
             Set target
           </button>
+          {category && !splitTarget && planned != null && nextTotal > planned && (
+            <span role="status">This raises your monthly amount to {formatMoney(nextTotal / 100, currency)}.</span>
+          )}
+          {splitTarget && <span>Use the Sankey builder to edit this category’s splits.</span>}
         </form>
       )}
       {error && (
@@ -235,12 +281,12 @@ export default function BudgetsPage() {
       )}
       {!ready ? (
         <BudgetsSkeleton />
-      ) : !budget && error ? null : !budget ? (
+      ) : readFailed || (!budget && error) ? null : !budget ? (
         <FadeIn>
           <div className="tile">
             <h2>No budget yet</h2>
             <div className="hint" style={{ marginTop: 10 }}>
-              Set your first category target above or use your recent spending to propose a budget.
+              Open the Sankey builder to divide your monthly budget, or start with a target above.
             </div>
           </div>
         </FadeIn>
@@ -251,6 +297,7 @@ export default function BudgetsPage() {
             change={(v) => {
               if (busy) return;
               if (v.currency !== currency) {
+                setSaved(false);
                 setBudget(null);
                 setVersions([]);
                 choose("");
@@ -260,9 +307,9 @@ export default function BudgetsPage() {
               }
               change(v);
             }}
-            labels={Object.values(catNames)}
+            labels={[...Object.values(catNames), ...(budget.allocations ?? []).map(a => a.label)]}
             groups={{ [currency]: groups }}
-            totals={list.length ? [{ currency, target: sum("target"), current: sum("actual") }] : []}
+            totals={list.length ? [{ currency, target: sum("target"), current: sum("actual"), planned }] : []}
           />
           <p className="muted" style={{ marginTop: 0 }}>
             {budget.name} · {budget.mode}
@@ -271,6 +318,7 @@ export default function BudgetsPage() {
           <Stagger className="list-card">
             {list.map((c) => {
               const name = catNames[c.category_id] ?? "Category";
+              const parts = budget.allocations?.filter(a => a.category_id === c.category_id);
               const over = Number(c.remaining) < 0;
               return (
                 <StaggerItem key={c.category_id}>
@@ -278,6 +326,11 @@ export default function BudgetsPage() {
                     <CategoryIcon name={name} />
                     <div className="txn-meta">
                       <div className="name">{name}</div>
+                      {parts && (parts.length > 1 || (parts.length && parts[0].label !== name)) ? (
+                        <div className="sub" style={{ overflowWrap: "anywhere", whiteSpace: "normal" }}>
+                          {parts.map(a => a.label + " " + formatMoney(a.amount, currency)).join(" · ")}
+                        </div>
+                      ) : null}
                       <progress
                         aria-label={name}
                         max={Math.max(1, Number(c.target))}

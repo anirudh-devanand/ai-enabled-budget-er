@@ -1,4 +1,14 @@
-import type { WoneyClient } from "@woney/api-client";
+import type { BudgetDetailResponse, WoneyClient } from "@woney/api-client";
+
+/** Split labels explain a target. Spending is only known for the whole category. */
+export function monthlyTargets(budget: BudgetDetailResponse | null | undefined, names: Record<string, string>) {
+  return (budget?.categories ?? []).map((row) => {
+    const name = names[row.category_id] ?? "Category";
+    const parts = budget?.allocations?.filter((a) => a.category_id === row.category_id) ?? [];
+    const breakdown = parts.length === 1 && parts[0].label === name ? [] : parts;
+    return { ...row, name, breakdown, search: [name, ...breakdown.map((p) => p.label)].join(" ") };
+  });
+}
 
 /** Accept either a site origin or an older /connect setting, never a login or callback URL. */
 export function webOrigin(value?: string) {

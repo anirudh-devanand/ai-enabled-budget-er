@@ -11,6 +11,7 @@ from app.budgets.schemas import (
     BudgetCategoryTargetRequest,
     BudgetCreateRequest,
     BudgetDetailResponse,
+    BudgetPlanRequest,
     BudgetResponse,
 )
 from app.connections.service import user_in_household
@@ -40,37 +41,42 @@ async def list_budgets(household_id: uuid.UUID, user: CurrentUser, db: DbDep):
     return await service.list_budgets(db, household_id)
 
 
+@router.post("/plan", response_model=BudgetDetailResponse)
+async def save_budget_plan(body: BudgetPlanRequest, user: CurrentUser, db: DbDep):
+    budget = None
+    if body.budget_id is not None:
+        budget = await service.get_budget_for_user(db, body.budget_id, user.id, write=True)
+        if budget is None or budget.household_id != body.household_id:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Budget not found")
+    elif not await user_in_household(db, user.id, body.household_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Household not found")
+    saved = await service.save_plan(db, budget, body)
+    detail = await service.budget_detail(db, saved)
+    await db.commit()
+    return detail
+
+
 @router.get("/{budget_id}", response_model=BudgetDetailResponse)
 async def get_budget(budget_id: uuid.UUID, user: CurrentUser, db: DbDep):
     budget = await service.get_budget_for_user(db, budget_id, user.id)
     if budget is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Budget not found")
-    period = await service._current_period(db, budget.id)
-    statuses = await service.budget_status(db, budget)
-    return BudgetDetailResponse(
-        id=budget.id,
-        household_id=budget.household_id,
-        name=budget.name,
-        mode=budget.mode,
-        currency=budget.currency,
-        period_start=period.start_date if period else None,
-        period_end=period.end_date if period else None,
-        categories=[BudgetCategoryStatus(**s) for s in statuses],
-    )
+    return await service.budget_detail(db, budget)
 
 
 @router.put("/{budget_id}/categories", response_model=BudgetCategoryStatus)
 async def set_target(
     budget_id: uuid.UUID, body: BudgetCategoryTargetRequest, user: CurrentUser, db: DbDep
 ):
-    budget = await service.get_budget_for_user(db, budget_id, user.id)
+    budget = await service.get_budget_for_user(db, budget_id, user.id, write=True)
     if budget is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Budget not found")
-    if not await category_for_household(db, budget.household_id, body.category_id):
+    category = await category_for_household(db, budget.household_id, body.category_id)
+    if category is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Unknown category")
-    bc = await service.set_category_target(
-        db, budget.id, body.category_id, body.target, body.rollover
-    )
+    await service.set_category_target(db, budget, category, body.target, body.rollover)
     statuses = await service.budget_status(db, budget)
-    match = next(s for s in statuses if s["category_id"] == bc.category_id)
-    return BudgetCategoryStatus(**match)
+    match = next(s for s in statuses if s["category_id"] == body.category_id)
+    detail = BudgetCategoryStatus(**match)
+    await db.commit()
+    return detail

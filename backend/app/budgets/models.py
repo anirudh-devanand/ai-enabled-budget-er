@@ -7,6 +7,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    JSON,
     Numeric,
     String,
     UniqueConstraint,
@@ -42,6 +43,11 @@ class BudgetPeriod(Base):
     )
     start_date: Mapped[date] = mapped_column(Date)
     end_date: Mapped[date] = mapped_column(Date)
+    # Ordered, labelled branches are specific to this month. Reporting and
+    # spending comparisons continue to use the rolled-up BudgetCategory rows.
+    planned_amount: Mapped[Decimal | None] = mapped_column(Numeric(14, 2))
+    allocations: Mapped[list[dict] | None] = mapped_column(JSON(none_as_null=True))
+    revision: Mapped[uuid.UUID | None] = mapped_column(Uuid)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
