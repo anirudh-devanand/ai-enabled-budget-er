@@ -99,7 +99,7 @@ class CloudLlmClient:
         self, data: AdviceSignal | ViewRequest | CategorySignal, response_type: type[_Choice]
     ) -> _Choice | None:
         settings = get_settings()
-        if not settings.llm_outbound_enabled:
+        if settings.public_beta or not settings.llm_outbound_enabled:
             return None
         if type(data) is ViewRequest:
             prompt = _VIEW_PROMPT
@@ -175,6 +175,8 @@ class CloudLlmClient:
 
 def get_llm_client():
     settings = get_settings()
+    if settings.public_beta:
+        return None  # Only the metered chat endpoint may call a model.
     if settings.suggestion_provider == "presets":
         from app.assistant.presets import SavedSuggestions
 

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.account.email import email_configured
+from app.account.email import public_email_available
 from app.auth import service
 from app.auth.cookies import (
     clear_refresh_cookie,
@@ -12,7 +12,9 @@ from app.auth.cookies import (
     read_refresh_token,
     set_refresh_cookie,
 )
+from app.auth.models import SecurityEvent
 from app.auth.schemas import (
+    GoogleIdentityRequest,
     LoginRequest,
     LogoutRequest,
     MfaActivateRequest,
@@ -21,6 +23,9 @@ from app.auth.schemas import (
     MfaDisableRequest,
     MfaEnrollResponse,
     MfaRecoveryCodesResponse,
+    MfaRecoveryProof,
+    NativePairingRequest,
+    NativePairingResponse,
     MfaResendRequest,
     MfaVerifyRequest,
     PasswordResetConfirmRequest,
@@ -66,9 +71,22 @@ async def _issue_and_set_cookie(
     return TokenPair(**public_token_pair(request, pair.access_token, pair.refresh_token))
 
 
+def _signup_available() -> bool:
+    settings = get_settings()
+    if settings.public_beta and not settings.beta_signups_enabled:
+        return False
+    return (settings.env in {"development", "test"} and not settings.public_beta) or public_email_available()
+
+
 def _require_signup_email() -> None:
     # New users rely on email until they can enroll a second factor.
-    if get_settings().env == "production" and not email_configured():
+    settings = get_settings()
+    if settings.public_beta and not settings.beta_signups_enabled:
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE,
+            "Woney is in private beta. Sign in with your existing account.",
+        )
+    if not _signup_available():
         raise HTTPException(
             status.HTTP_503_SERVICE_UNAVAILABLE,
             "Sign-up is temporarily unavailable because verification email is offline. "
@@ -79,6 +97,9 @@ def _require_signup_email() -> None:
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 async def register(body: RegisterRequest, db: DbDep, request: Request) -> User:
     check_rate_limit(request, bucket="auth-register", limit=10, window_seconds=900)
+    if get_settings().public_beta and not get_settings().beta_signups_enabled:
+        # Do not disclose registered email addresses while sign-up is closed.
+        _require_signup_email()
     assert_password_strength(body.password)
     existing = await db.execute(select(User).where(User.email == body.email.lower()))
     if existing.scalar_one_or_none() is not None:
@@ -91,7 +112,7 @@ async def register(body: RegisterRequest, db: DbDep, request: Request) -> User:
         email=body.email.lower(),
         password_hash=hash_password(body.password),
         display_name=body.display_name,
-        mfa_enabled=True,  # Email MFA on by default; can disable later in Account.
+        mfa_enabled=True,
     )
     db.add(user)
     await db.flush()
@@ -116,7 +137,7 @@ async def login(body: LoginRequest, db: DbDep, request: Request, response: Respo
             commit=True,
         )
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid credentials")
-    if user.mfa_enabled:
+    if user.mfa_enabled or get_settings().env == "production" or get_settings().public_beta:
         return await service.issue_login_mfa_challenge(db, user)
     pair = await _issue_and_set_cookie(db, response, request, user.id)
     await record_security_event(
@@ -165,6 +186,8 @@ async def mfa_resend(body: MfaResendRequest, db: DbDep, request: Request) -> Mfa
     pending = await service.open_login_challenge(db, body.challenge_token)
     if pending is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, MFA_CHALLENGE_EXPIRED_DETAIL)
+    if service.authenticator_enabled(pending[0]):
+        raise HTTPException(409, "Use your authenticator app or a recovery code.")
     return await service.issue_login_mfa_challenge(db, pending[0])
 
 
@@ -221,8 +244,11 @@ async def logout_all(user: CurrentUser, db: DbDep, request: Request, response: R
 
 
 @router.post("/mfa/enroll", response_model=MfaEnrollResponse)
-async def mfa_enroll(user: CurrentUser, db: DbDep) -> MfaEnrollResponse:
+async def mfa_enroll(user: CurrentUser, db: DbDep, request: Request, response: Response) -> MfaEnrollResponse:
     """Start authenticator enrollment (QR). Allowed while email MFA is already on."""
+    response.headers["Cache-Control"] = "no-store"
+    check_rate_limit(request, bucket="auth-mfa-enroll", limit=6, window_seconds=900)
+    await db.refresh(user, with_for_update=True)
     if service.authenticator_enabled(user):
         raise HTTPException(status.HTTP_409_CONFLICT, "Authenticator already enabled")
     secret, encrypted, uri = service.build_mfa_enrollment(user)
@@ -234,7 +260,12 @@ async def mfa_enroll(user: CurrentUser, db: DbDep) -> MfaEnrollResponse:
 
 
 @router.post("/mfa/activate", response_model=MfaActivateResponse)
-async def mfa_activate(body: MfaActivateRequest, user: CurrentUser, db: DbDep) -> MfaActivateResponse:
+async def mfa_activate(
+    body: MfaActivateRequest, user: CurrentUser, db: DbDep, request: Request, response: Response
+) -> MfaActivateResponse:
+    response.headers["Cache-Control"] = "no-store"
+    check_rate_limit(request, bucket="auth-mfa-activate", limit=10, window_seconds=900)
+    await db.refresh(user, with_for_update=True)
     if service.authenticator_enabled(user):
         raise HTTPException(status.HTTP_409_CONFLICT, "Authenticator already enabled")
     if not user.mfa_secret:
@@ -244,14 +275,22 @@ async def mfa_activate(body: MfaActivateRequest, user: CurrentUser, db: DbDep) -
     codes, hashes = service.generate_recovery_codes()
     user.mfa_enabled = True
     user.mfa_recovery_hashes = hashes
+    await service.invalidate_challenges(db, user)
     await db.commit()
     return MfaActivateResponse(recovery_codes=codes)
 
 
 @router.post("/mfa/recovery-codes", response_model=MfaRecoveryCodesResponse)
-async def regenerate_recovery_codes(user: CurrentUser, db: DbDep) -> MfaRecoveryCodesResponse:
+async def regenerate_recovery_codes(
+    body: MfaRecoveryProof, user: CurrentUser, db: DbDep, request: Request, response: Response
+) -> MfaRecoveryCodesResponse:
+    response.headers["Cache-Control"] = "no-store"
+    check_rate_limit(request, bucket="auth-recovery", limit=6, window_seconds=900)
+    await db.refresh(user, with_for_update=True)
     if not service.authenticator_enabled(user):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Authenticator is not enabled")
+    if not service.verify_mfa_code(user, body.code):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Use a fresh authenticator or recovery code.")
     codes, hashes = service.generate_recovery_codes()
     user.mfa_recovery_hashes = hashes
     await db.commit()
@@ -260,13 +299,16 @@ async def regenerate_recovery_codes(user: CurrentUser, db: DbDep) -> MfaRecovery
 
 @router.post("/mfa/disable", status_code=status.HTTP_204_NO_CONTENT)
 async def mfa_disable(body: MfaDisableRequest, user: CurrentUser, db: DbDep, request: Request) -> None:
-    """Turn off login MFA (email + authenticator challenges)."""
+    """Optional only for local testing of the bank-link MFA requirement."""
+    if get_settings().env not in {"development", "test"} or get_settings().public_beta:
+        raise HTTPException(403, "Two-step verification is required.")
     if not user.mfa_enabled:
         return
     if user.password_hash:
         if not body.password or not verify_password(body.password, user.password_hash):
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Password required to disable MFA")
     user.mfa_enabled = False
+    await service.invalidate_challenges(db, user)
     await db.commit()
     await record_security_event(
         db, event_type="mfa_disabled", user_id=user.id, request=request, commit=True
@@ -312,12 +354,15 @@ async def oauth_providers(request: Request, response: Response):
 
     settings = get_settings()
     redirect_uri = resolve_oauth_redirect_uri(settings, request)
+    popup_id = settings.google_identity_client_id if not settings.google_oauth_configured else None
     return {
+        "email_signup_available": _signup_available(),
         "providers": [
             {
                 "id": p.id,
                 "name": p.name,
-                "enabled": p.enabled,
+                "enabled": p.enabled or (p.id == "google" and bool(popup_id)),
+                **({"client_id": popup_id} if p.id == "google" and popup_id else {}),
                 "auth_url": p.auth_url,
             }
             for p in configured_providers(settings, redirect_uri)
@@ -335,6 +380,7 @@ async def _oauth_upsert_and_issue(
     subject: str,
     display_name: str,
     intent: str = "login",
+    google_email_verified: bool = False,
 ):
     # A provider subject persists across email changes. Keep the original
     # verified delivery address for an existing account.
@@ -353,7 +399,18 @@ async def _oauth_upsert_and_issue(
                 "An account with this email already exists. Sign in instead.",
             )
         if (user.oauth_provider, user.oauth_subject) != (provider, subject):
-            # Matching contact details do not authorize a new provider link.
+            # A previously verified password-only account may use Google
+            # as the first step. Never attach a subject by email, change a
+            # provider, or issue a session without fresh Woney verification.
+            if (
+                provider == "google" and google_email_verified and user.email == email
+                and user.password_hash and not user.oauth_provider and not user.oauth_subject
+                and await db.scalar(select(SecurityEvent.id).where(
+                    SecurityEvent.user_id == user.id,
+                    SecurityEvent.event_type == "mfa_verify_success",
+                ).limit(1))
+            ):
+                return await service.issue_login_mfa_challenge(db, user, oauth=True)
             raise HTTPException(
                 status.HTTP_409_CONFLICT,
                 "Use the original sign-in method for this account.",
@@ -371,10 +428,8 @@ async def _oauth_upsert_and_issue(
         db.add(user)
         await db.flush()
         await create_personal_household(db, user)
-    await db.commit()
-    await db.refresh(user)
-    if user.mfa_enabled:
-        return await service.issue_login_mfa_challenge(db, user)
+    if user.mfa_enabled or get_settings().public_beta or google_email_verified:
+        return await service.issue_login_mfa_challenge(db, user, oauth=True)
     pair = await _issue_and_set_cookie(db, response, request, user.id)
     await record_security_event(
         db,
@@ -385,6 +440,50 @@ async def _oauth_upsert_and_issue(
         commit=True,
     )
     return pair
+
+
+@router.post("/oauth/google/nonce")
+async def google_nonce(request: Request, response: Response, db: DbDep):
+    from app.auth.google_identity import issue_nonce
+
+    response.headers["Cache-Control"] = "no-store"
+    check_rate_limit(request, bucket="auth-google-nonce", limit=30, window_seconds=900)
+    return {"nonce": await issue_nonce(request, db)}
+
+
+@router.post("/oauth/google/id-token", response_model=MfaChallengeResponse)
+async def google_id_token(
+    body: GoogleIdentityRequest, request: Request, response: Response, db: DbDep
+):
+    from app.auth.google_identity import verify_credential
+
+    response.headers["Cache-Control"] = "no-store"
+    check_rate_limit(request, bucket="auth-google-popup", limit=20, window_seconds=900)
+    claims = await verify_credential(request, db, body.credential)
+    email = claims["email"].lower()
+    return await _oauth_upsert_and_issue(
+        db=db, request=request, response=response, provider="google",
+        subject=claims["sub"], email=email, display_name=claims.get("name") or email.split("@")[0],
+        intent=body.intent, google_email_verified=True,
+    )
+
+
+@router.post("/oauth/handoff", response_model=NativePairingResponse)
+async def oauth_handoff(
+    body: MfaResendRequest, db: DbDep, request: Request, response: Response
+) -> NativePairingResponse:
+    response.headers["Cache-Control"] = "no-store"
+    check_rate_limit(request, bucket="auth-handoff", limit=10, window_seconds=900)
+    return await service.pair_native_sign_in(db, body.challenge_token)
+
+
+@router.post("/oauth/claim", response_model=MfaChallengeResponse)
+async def oauth_claim(
+    body: NativePairingRequest, db: DbDep, request: Request, response: Response
+) -> MfaChallengeResponse:
+    response.headers["Cache-Control"] = "no-store"
+    check_rate_limit(request, bucket="auth-claim", limit=10, window_seconds=900)
+    return await service.claim_native_sign_in(db, body.pairing_code)
 
 
 @router.post("/oauth/{provider}/callback", response_model=TokenPair | MfaChallengeResponse)
@@ -457,4 +556,5 @@ async def oauth_provider_callback(
         subject=str(subject),
         display_name=profile.get("name") or email.split("@")[0],
         intent=intent,
+        google_email_verified=provider == "google" and profile.get("email_verified") is True,
     )

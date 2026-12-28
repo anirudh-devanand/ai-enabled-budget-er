@@ -33,6 +33,18 @@ class Settings(BaseSettings):
     app_name: str = "woney-api"
     env: str = "development"  # development | production
     debug: bool = False
+    beta_mode: bool = False
+    beta_signups_enabled: bool = False
+    beta_statements_enabled: bool = False
+
+    @property
+    def public_beta(self) -> bool:
+        # Apply private beta safeguards automatically on the production host.
+        return self.env == "production" or self.beta_mode
+
+    @property
+    def statements_enabled(self) -> bool:
+        return not self.public_beta or self.beta_statements_enabled
 
     database_url: str = "postgresql+asyncpg://woney:woney@localhost:5432/woney"
 
@@ -161,6 +173,8 @@ class Settings(BaseSettings):
 
     @property
     def flinks_connect_url(self) -> str | None:
+        if self.public_beta:
+            return None
         base = self.flinks_base_url.strip().rstrip("/").lower()
         match = re.fullmatch(r"https://([a-z0-9-]+)-api\.private\.fin\.ag", base)
         if not (
@@ -195,7 +209,7 @@ class Settings(BaseSettings):
 
     @property
     def plaid_mode(self) -> str:
-        if self.plaid_client_id and self.plaid_secret:
+        if not self.public_beta and self.plaid_client_id and self.plaid_secret:
             return {"sandbox": "test", "production": "live"}.get(
                 self.plaid_env.strip().lower(), "disabled"
             )
@@ -207,7 +221,7 @@ class Settings(BaseSettings):
 
     @property
     def snaptrade_configured(self) -> bool:
-        return bool(self.snaptrade_client_id and self.snaptrade_consumer_key)
+        return not self.public_beta and bool(self.snaptrade_client_id and self.snaptrade_consumer_key)
 
     @property
     def llm_privacy_strict(self) -> bool:
@@ -218,6 +232,8 @@ class Settings(BaseSettings):
         if not self.llm_enabled:
             return None
         provider = self.llm_provider.strip().lower()
+        if self.public_beta:
+            return "openai" if provider == "openai" and self.openai_api_key else None
         if provider == "auto":
             return "anthropic" if self.llm_api_key else "presets"
         if provider == "presets":
@@ -232,6 +248,15 @@ class Settings(BaseSettings):
     @property
     def llm_outbound_enabled(self) -> bool:
         return self.suggestion_provider in {"anthropic", "openai"}
+
+    @property
+    def google_identity_client_id(self) -> str | None:
+        if self.google_oauth_client_id:
+            return self.google_oauth_client_id
+        if self.public_beta and "https://woneyai.vercel.app" in self.cors_origin_list():
+            # Public browser identifier for the registered Woney Web JS origin.
+            return "791642340100-m8nve6cj02p4g3imsdnh5ddpami71h3c.apps.googleusercontent.com"
+        return None
 
     @property
     def google_oauth_configured(self) -> bool:
@@ -270,5 +295,8 @@ class Settings(BaseSettings):
 def get_settings() -> Settings:
     _apply_legacy_ledger_env_aliases()
     settings = Settings()
+    # Render must never fall back to development OTPs or unmetered suggestions.
+    if os.environ.get("RENDER") == "true":
+        settings.env = "production"
     settings.assert_production_safe()
     return settings

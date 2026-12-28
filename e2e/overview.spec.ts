@@ -19,7 +19,8 @@ for (const width of [320, 800, 1400]) {
     await page.goto("/");
     await page.evaluate(() => document.fonts.ready);
     await fits(page);
-    await expect(page.getByRole("link",{name:"Create an account"})).toHaveAttribute("href","/register");
+    await expect(page.locator("header").getByRole("link",{name:"Sign in"})).toHaveAttribute("href","/login");
+    await expect(page.locator('a[href="/register"]')).toHaveCount(0);
     if (width === 320) {
       const menu = page.getByRole("button", {name:"Open menu"});
       await menu.click();

@@ -315,8 +315,8 @@ export class WoneyClient {
     return this.request<MfaActivateResponse>("POST", "/v1/auth/mfa/activate", { code }, { auth: true });
   }
 
-  regenerateRecoveryCodes() {
-    return this.request<MfaActivateResponse>("POST", "/v1/auth/mfa/recovery-codes", undefined, {
+  regenerateRecoveryCodes(code: string) {
+    return this.request<MfaActivateResponse>("POST", "/v1/auth/mfa/recovery-codes", { code }, {
       auth: true,
     });
   }
@@ -351,7 +351,7 @@ export class WoneyClient {
   }
 
   async listOAuthProviders() {
-    const response = await this.request<{ providers: OAuthProvider[] }>("GET", "/v1/auth/oauth/providers");
+    const response = await this.request<{ providers: OAuthProvider[]; email_signup_available?: boolean }>("GET", "/v1/auth/oauth/providers");
     if (
       !Array.isArray(response?.providers) ||
       response.providers.some(
@@ -360,11 +360,32 @@ export class WoneyClient {
           typeof p.id !== "string" ||
           typeof p.name !== "string" ||
           typeof p.enabled !== "boolean" ||
-          (p.enabled && typeof p.auth_url !== "string"),
+          (p.enabled && typeof p.auth_url !== "string" &&
+            !(p.id === "google" && typeof p.client_id === "string" && p.client_id.endsWith(".apps.googleusercontent.com"))),
       )
     )
       throw new ApiError(502, "Sign-in providers unavailable");
     return response;
+  }
+
+  googleSignInNonce() {
+    return this.request<{ nonce: string }>("POST", "/v1/auth/oauth/google/nonce", {});
+  }
+
+  async loginWithGoogleIdToken(credential: string, intent: "signup" | "login") {
+    return this.request<MfaChallengeResponse>("POST", "/v1/auth/oauth/google/id-token", { credential, intent });
+  }
+
+  createMobileHandoff(challengeToken: string) {
+    return this.request<{ pairing_code: string; expires_in_seconds: number }>(
+      "POST", "/v1/auth/oauth/handoff", { challenge_token: challengeToken },
+    );
+  }
+
+  claimMobileHandoff(pairingCode: string) {
+    return this.request<MfaChallengeResponse>("POST", "/v1/auth/oauth/claim", {
+      pairing_code: pairingCode.replace(/[\s-]/g, "").toUpperCase(),
+    });
   }
 
   requestPasswordReset(email: string) {
@@ -546,6 +567,16 @@ export class WoneyClient {
       undefined,
       { auth: true },
     );
+  }
+
+  previewSample(household_id: string, purpose: "import" | "assistant" = "import") {
+    return this.request<DocumentPreview>("POST", "/v1/connections/import/sample/preview",
+      { household_id, purpose }, { auth: true });
+  }
+
+  confirmSample(household_id: string, preview_id: string, selected_ids: string[]) {
+    return this.request<{ connection: ConnectionResponse; imported_transactions: number }>(
+      "POST", "/v1/connections/import/sample/confirm", { household_id, preview_id, selected_ids }, { auth: true });
   }
 
   previewDocument(input: DocumentInput) {
@@ -911,8 +942,8 @@ export class WoneyClient {
     return this.request<AISettings>("GET", "/v1/assistant/settings", undefined, { auth: true });
   }
 
-  setAIEnabled(enabled: boolean, provider?: AISettings["provider"]) {
-    const body = provider ? { enabled, provider } : { enabled };
+  setAIEnabled(enabled: boolean, provider?: AISettings["provider"], generatedChat = false) {
+    const body = generatedChat ? { enabled, provider, generated_chat: true } : provider ? { enabled, provider } : { enabled };
     return this.request<AISettings>("PATCH", "/v1/assistant/settings", body, { auth: true });
   }
 

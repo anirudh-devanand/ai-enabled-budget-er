@@ -1,13 +1,13 @@
 import { useCallback, useRef, useState } from "react";
 import { Keyboard, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { aiProviderName, assistantReportPrompt, defaultView, matchesLabel, splitReply, type ConversationResponse, type TransactionResponse, type ViewSpec } from "@woney/api-client";
+import { chatError, aiProviderName, assistantReportPrompt, defaultView, matchesLabel, splitReply, type ConversationResponse, type TransactionResponse, type ViewSpec } from "@woney/api-client";
 import { api } from "../api";
 import { Action, Field, Icon, Link, Notice, Page, ui } from "../components/Ledger";
 import { ViewControls } from "../components/ViewControls";
 import { cashReportRows } from "../mobile";
 import { colors } from "../theme";
 import { failure, outcomeUnknown, useAction, useData } from "./data";
-import { useSuggestionMode } from "./AccountScreen";
+import { useChatSettings, useSuggestionMode } from "./AccountScreen";
 import { DocumentScreen } from "./DocumentScreen";
 import { Analysis, currenciesFor, labelsFor } from "./InsightsScreen";
 
@@ -24,6 +24,7 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
   const [title, setTitle] = useState("");
   const action = useAction();
   const modeSettings = useSuggestionMode();
+  const chatSettings = useChatSettings();
   const history = useData(useCallback(() => api.listConversations(householdId), [householdId]));
   const id = active?.id;
   const messages = useData(useCallback(async () => id ? api.listChat(id) : [], [id, revision]), id ?? "");
@@ -55,7 +56,7 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
       void action.run("report", async () => {
         const rows = await cashReportRows(api, householdId);
         try {
-          const view = await api.promptView(prompt, defaultView("CAD"), labelsFor(rows), !!modeSettings);
+          const view = await api.promptView(prompt, defaultView("CAD"), labelsFor(rows), !!modeSettings && !modeSettings.generated_chat);
           if (!currenciesFor(rows).includes(view.currency)) {
             action.setError("No activity in that currency. Try another currency.");
             return;
@@ -70,6 +71,14 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
       }, (error) => failure(error, "Couldn’t load your activity. Try again."));
       return;
     }
+    if (!chatSettings) {
+      action.setError("Can’t confirm your AI settings yet. Check Account or try a local report.");
+      return;
+    }
+    if (chatSettings.generated_chat && !modeSettings) {
+      action.setError(chatSettings.available ? "Turn on AI assistance in Account to get a generated reply." : "AI chat is unavailable. Try a chart or a report.");
+      return;
+    }
     void action.run("send", async () => {
       const current = active ?? await api.createConversation(householdId);
       if (!active) {
@@ -81,6 +90,8 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
       setRevision((n) => n + 1);
       void history.refresh();
     }, (e) => {
+      const detail = chatError(e);
+      if (detail) return detail;
       setCheck(outcomeUnknown(e));
       setRevision((n) => n + 1);
       void history.refresh();
@@ -177,7 +188,7 @@ export function AssistantScreen({ householdId, onAccount }: { householdId: strin
             draft(prompt); input.current?.focus();
           }} />)}
           <Action secondary label="Explore a PDF or CSV" onPress={() => setMode("file")} />
-          <Link label={modeSettings ? aiProviderName(modeSettings) + " · Privacy settings" : "Local tools · Privacy settings"} onPress={onAccount} />
+          <Link label={modeSettings ? aiProviderName(modeSettings) + " · Privacy settings" : chatSettings?.generated_chat ? "AI settings" : "Local tools · Privacy settings"} onPress={onAccount} />
         </>}
         {visible.map((item) => {
           const { answer, tip, label } = splitReply(item);

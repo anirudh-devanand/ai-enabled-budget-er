@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -41,6 +42,24 @@ class MfaVerifyRequest(BaseModel):
 
 class MfaResendRequest(BaseModel):
     challenge_token: str
+
+
+class GoogleIdentityRequest(BaseModel):
+    credential: str = Field(min_length=1, max_length=8192)
+    intent: Literal["signup", "login"] = "login"
+
+
+class NativePairingRequest(BaseModel):
+    pairing_code: str = Field(min_length=12, max_length=20)
+
+
+class NativePairingResponse(BaseModel):
+    pairing_code: str
+    expires_in_seconds: int
+
+
+class MfaRecoveryProof(BaseModel):
+    code: str = Field(min_length=6, max_length=32)
 
 
 class MfaDisableRequest(BaseModel):

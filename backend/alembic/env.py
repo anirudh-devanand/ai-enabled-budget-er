@@ -3,6 +3,7 @@ from logging.config import fileConfig
 
 from alembic import context
 
+from app.core import ai_budget as _ai_budget  # noqa: F401  (register allowance table)
 from app.core.config import get_settings
 from app.core.database import Base, create_database_engine, database_url, migration_connection
 

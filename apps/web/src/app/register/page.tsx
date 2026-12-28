@@ -12,7 +12,7 @@ import { afterSignIn } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
 import { kickoffBankSync } from "@/lib/bankSync";
 import { authErrorMessage, getApiStatus } from "@/lib/errors";
-import { mfaChallengeHref, storeMfaChallenge } from "@/lib/mfaChallenge";
+import { mfaChallengeHref } from "@/lib/mfaChallenge";
 import { passwordScore } from "@/lib/ui";
 
 function loginAccountExistsHref(message: string): string {
@@ -29,6 +29,7 @@ export default function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [stage, setStage] = useState<"form" | "creating" | "created">("form");
   const [providers, setProviders] = useState<OAuthProvider[]>([]);
+  const [open, setOpen] = useState<boolean>();
   const [ssoLoading, setSsoLoading] = useState(true);
   const [ssoNote, setSsoNote] = useState<string | null>(null);
   const strength = useMemo(() => passwordScore(password), [password]);
@@ -37,19 +38,20 @@ export default function RegisterPage() {
     api
       .listOAuthProviders()
       .then((r) => {
+        setOpen(r.email_signup_available !== false);
         setProviders(r.providers);
         setSsoNote(null);
       })
       .catch(() => {
         setProviders([]);
-        setSsoNote("Sign-in providers unavailable — check your connection and try again.");
+        setSsoNote("Sign-in providers unavailable. Check your connection and try again.");
       })
       .finally(() => setSsoLoading(false));
   }, []);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (stage !== "form") return;
+    if (stage !== "form" || ssoLoading || open === false) return;
     setError(null);
     if (strength.score < 3) {
       setError("Choose a stronger password before continuing.");
@@ -57,7 +59,7 @@ export default function RegisterPage() {
     }
     setStage("creating");
     try {
-      await api.register(email, password, displayName);
+      await api.register(email.trim(), password, displayName.trim());
     } catch (err) {
       const message = authErrorMessage(err);
       if (getApiStatus(err) === 409) {
@@ -73,10 +75,9 @@ export default function RegisterPage() {
     setPassword("");
     setStage("created");
     try {
-      const result = await api.login(email, password);
+      const result = await api.login(email.trim(), password);
       if (isMfaChallenge(result)) {
-        storeMfaChallenge(result);
-        router.replace(mfaChallengeHref(result));
+        router.replace(mfaChallengeHref(result, true));
         return;
       }
       kickoffBankSync();
@@ -92,10 +93,18 @@ export default function RegisterPage() {
         <AuthBrand
           headline="Start with clarity."
           lede="Bring your accounts together, then see how your spending fits your goals."
-          footer="Trusted sync. Honest numbers."
+          footer="A clearer view of your money."
         />
         <section className="auth-panel">
-          {stage === "created" ? (
+          {ssoLoading ? (
+            <div className="auth-card" role="status">Checking registration availability…</div>
+          ) : open === false ? (
+            <FadeIn y={10} className="auth-card">
+              <h1>Private beta</h1>
+              <p className="sub">New registrations are paused. If you already have a Woney account, you can still sign in.</p>
+              <Link href="/login" className="btn btn-primary btn-block">Go to sign in</Link>
+            </FadeIn>
+          ) : stage === "created" ? (
             <FadeIn y={10} className="auth-card">
               <h1>Account created</h1>
               {error ? (
@@ -113,8 +122,8 @@ export default function RegisterPage() {
           ) : (
             <FadeIn y={10} className="auth-card">
               <h1>Create your account</h1>
-              <p className="sub">Takes about a minute — or continue with SSO.</p>
-              <SsoButtons providers={providers} intent="signup" loading={ssoLoading} />
+              <p className="sub">We’ll email a six-digit code to verify your address. You can then add an authenticator app.</p>
+              <SsoButtons providers={providers} intent="signup" loading={ssoLoading} disabled={stage !== "form"} />
               {ssoNote && !providers.length && !ssoLoading && <p className="muted">{ssoNote}</p>}
               <form onSubmit={submit}>
                 <div className="field">
@@ -122,6 +131,7 @@ export default function RegisterPage() {
                   <input
                     id="name"
                     name="name"
+                    maxLength={120}
                     autoComplete="name"
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
@@ -150,13 +160,14 @@ export default function RegisterPage() {
                     type="password"
                     autoComplete="new-password"
                     minLength={10}
+                    maxLength={128}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
                   />
                   <PasswordStrength password={password} />
                 </div>
-                <button className="btn btn-primary btn-block" disabled={stage === "creating" || strength.score < 3}>
+                <button className="btn btn-primary btn-block" disabled={ssoLoading || stage === "creating" || strength.score < 3 || !displayName.trim()}>
                   {stage === "creating" ? "Creating…" : "Create account"}
                 </button>
               </form>

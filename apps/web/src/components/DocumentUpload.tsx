@@ -46,10 +46,12 @@ export function selectionTotals(rows: DocumentRow[]) {
 }
 export function DocumentUpload({
   householdId,
+  sampleOnly = false,
   onBusy,
   onDone,
 }: {
   householdId: string;
+  sampleOnly?: boolean;
   onBusy: (b: boolean) => void;
   onDone: () => void;
 }) {
@@ -68,10 +70,17 @@ export function DocumentUpload({
     fail("");
     const form = new FormData(e.currentTarget);
     try {
-      if (preview && input.current) {
+      if (preview && (sampleOnly || input.current)) {
         if (!preview.can_import || !selected.length) return;
-        await api.confirmDocument(input.current, preview.preview_id, selected);
+        if (sampleOnly) await api.confirmSample(householdId, preview.preview_id, selected);
+        else if (input.current) await api.confirmDocument(input.current, preview.preview_id, selected);
         onDone();
+        return;
+      }
+      if (sampleOnly) {
+        const sample = await api.previewSample(householdId);
+        show(sample);
+        select(sample.rows.filter(r => !r.duplicate && !r.already_imported).map(r => r.id));
         return;
       }
       const file = form.get("file") as File;
@@ -104,8 +113,9 @@ export function DocumentUpload({
   const chosen = new Set(selected);
   return (
     <form onSubmit={submit} className="upload">
-      <h2>{preview ? "Review transactions" : "Upload documents"}</h2>
-      <fieldset disabled={busy || !!preview} hidden={!!preview}>
+      <h2>{preview ? "Review transactions" : sampleOnly ? "Sample chequing statement" : "Upload documents"}</h2>
+      {sampleOnly && !preview && <p>Review ten fictional Canadian transactions and choose which to import. Personal PDF and CSV uploads are paused while storage is temporary.</p>}
+      <fieldset disabled={sampleOnly || busy || !!preview} hidden={sampleOnly || !!preview}>
         <p>
           Choose a text PDF or CSV up to 5 MB. For scans and password-protected files, export a CSV from
           your bank.

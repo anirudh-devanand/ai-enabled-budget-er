@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { MfaChallengeResponse } from "@woney/api-client";
+import { AuthenticatorSetup } from "@/components/AuthenticatorSetup";
 import { AuthBrand } from "@/components/AuthBrand";
 import { AuthAlert, FadeIn } from "@/components/MotionEnter";
 import { OtpInput } from "@/components/OtpInput";
@@ -37,7 +38,9 @@ function MfaInner() {
   const [challenge, setChallenge] = useState<MfaChallengeResponse | null>(null);
   const [expiresAtMs, setExpiresAtMs] = useState<number | null>(null);
   const [remainingSeconds, setRemainingSeconds] = useState<number | null>(null);
-  const [useAuthenticator, setUseAuthenticator] = useState(false);
+  const [offerSetup, setOfferSetup] = useState(false);
+  const [welcome, setWelcome] = useState(false);
+  const [linked, setLinked] = useState(false);
   const [useRecovery, setUseRecovery] = useState(false);
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -58,12 +61,16 @@ function MfaInner() {
   );
 
   useEffect(() => {
-    // Resolve once per mount from URL (durable) and/or sessionStorage.
+    // Read only this tab’s pending sign-in.
     if (bootstrapped.current) return;
     bootstrapped.current = true;
     const parsed = readMfaChallenge();
     if (!parsed) {
       router.replace("/login");
+      return;
+    }
+    if (parsed.mobile) {
+      router.replace("/login/pair");
       return;
     }
     const expires = resolveMfaExpiresAtMs(parsed);
@@ -75,7 +82,7 @@ function MfaInner() {
     storeMfaChallenge(parsed);
     setChallenge(parsed);
     setExpiresAtMs(expires);
-    setUseAuthenticator(parsed.primary_method === "totp");
+    setOfferSetup(!!parsed.offerSetup);
     setReady(true);
   }, [router]);
 
@@ -86,7 +93,7 @@ function MfaInner() {
       const leftMs = expiresAtMs - Date.now();
       const leftSec = Math.ceil(leftMs / 1000);
       setRemainingSeconds(Math.max(0, leftSec));
-      if (leftMs <= 0) {
+      if (leftMs <= 0 && !submittingRef.current) {
         redirectTimedOut();
       }
     };
@@ -97,10 +104,10 @@ function MfaInner() {
   }, [expiresAtMs, redirectTimedOut]);
 
   function applyChallenge(result: MfaChallengeResponse) {
-    storeMfaChallenge(result);
+    const next = { ...result, offerSetup };
+    storeMfaChallenge(next);
     setChallenge(result);
     setExpiresAtMs(resolveMfaExpiresAtMs(result));
-    setUseAuthenticator(result.primary_method === "totp");
     setUseRecovery(false);
     setCode("");
     timedOutRef.current = false;
@@ -121,8 +128,16 @@ function MfaInner() {
       try {
         await api.verifyMfa(challenge.challenge_token, trimmed);
         clearMfaChallenge();
+        setCode("");
+        setChallenge(null);
+        setExpiresAtMs(null);
+        const destination = afterSignIn();
+        if (destination === "/dashboard" && offerSetup && challenge.primary_method !== "totp") {
+          setWelcome(true);
+          return;
+        }
         kickoffBankSync();
-        router.replace(afterSignIn());
+        router.replace(destination);
       } catch (err) {
         const message = authErrorMessage(err, "Could not verify code.");
         if (isMfaChallengeExpiredError(message)) {
@@ -135,7 +150,7 @@ function MfaInner() {
         setBusy(false);
       }
     },
-    [challenge, expiresAtMs, redirectTimedOut, router],
+    [challenge, expiresAtMs, offerSetup, redirectTimedOut, router],
   );
 
   const onOtpComplete = useCallback(
@@ -151,11 +166,12 @@ function MfaInner() {
   }
 
   async function resendEmailCode() {
-    if (!challenge || timedOutRef.current) return;
+    if (!challenge || timedOutRef.current || submittingRef.current) return;
     if (expiresAtMs != null && expiresAtMs <= Date.now()) {
       redirectTimedOut();
       return;
     }
+    submittingRef.current = true;
     setError(null);
     setBusy(true);
     try {
@@ -174,18 +190,36 @@ function MfaInner() {
     }
   }
 
+  if (welcome) {
+    return (
+      <main className="auth">
+        <div className="auth-shell">
+          <AuthBrand headline="You’re verified." lede="Choose how you’ll confirm future sign-ins." />
+          <section className="auth-panel">
+            <FadeIn y={10} className="auth-card">
+              <h1>Two-step verification</h1>
+              <AuthenticatorSetup linked={linked} onLinked={() => setLinked(true)} onContinue={() => {
+                kickoffBankSync();
+                router.replace("/dashboard");
+              }} />
+            </FadeIn>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
   if (!ready || !challenge) {
     return <WoneyLoader label="Preparing verification…" />;
   }
 
   const showingEmail =
-    !useAuthenticator &&
     !useRecovery &&
     (challenge.primary_method === "email" ||
       challenge.primary_method === "inline" ||
       !challenge.primary_method);
 
-  const showingTotp = useAuthenticator && !useRecovery;
+  const showingTotp = challenge.primary_method === "totp" && !useRecovery;
 
   let subtitle = "Enter your recovery code";
   if (showingEmail) {
@@ -263,7 +297,7 @@ function MfaInner() {
             )}
 
             {remainingSeconds != null && remainingSeconds > 0 && (
-              <p className="muted" style={{ marginTop: 12 }} aria-live="polite">
+              <p className="muted" style={{ marginTop: 12 }}>
                 Session expires in {formatRemaining(remainingSeconds)}
               </p>
             )}
@@ -280,37 +314,22 @@ function MfaInner() {
               </button>
             )}
 
-            {challenge.totp_available && !useRecovery && (
+            {challenge.primary_method === "totp" && (
               <button
                 type="button"
                 className="btn btn-ghost btn-block"
                 disabled={busy}
                 onClick={() => {
-                  setUseAuthenticator(!useAuthenticator);
+                  setUseRecovery(!useRecovery);
                   setCode("");
                   setError(null);
                   submittingRef.current = false;
                 }}
                 style={{ marginTop: 8 }}
               >
-                {useAuthenticator ? "Use email code instead" : "Use authenticator app instead"}
+                {useRecovery ? "Use 6-digit code instead" : "Use recovery code"}
               </button>
             )}
-
-            <button
-              type="button"
-              className="btn btn-ghost btn-block"
-              disabled={busy}
-              onClick={() => {
-                setUseRecovery(!useRecovery);
-                setCode("");
-                setError(null);
-                submittingRef.current = false;
-              }}
-              style={{ marginTop: 8 }}
-            >
-              {useRecovery ? "Use 6-digit code instead" : "Use recovery code"}
-            </button>
 
             <p className="muted" style={{ marginTop: 16 }}>
               <Link

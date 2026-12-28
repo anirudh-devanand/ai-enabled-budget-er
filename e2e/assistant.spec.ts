@@ -26,6 +26,7 @@ for (const [width, colorScheme] of [[1360, "light"], [375, "dark"]] as const) {
       if (url.pathname === "/v1/households/") {
         return result([{ id: "demo", name: "Example household" }]);
       }
+      if (url.pathname === "/v1/assistant/settings") return result({ enabled: true, available: true, provider: "openai", generated_chat: true });
       if (url.pathname === "/v1/assistant/conversations") {
         if(request.method()==="GET") return result(created&&owner==="test-owner"?[{id:"chat-1",household_id:"demo",title:"Balances"}]:[]);
         return result({ id: "chat-" + ++created, household_id: "demo" }, 201);
@@ -121,6 +122,7 @@ test("saved GPT choices are labelled, and a statement preview stays local", asyn
     if (url.port !== "18127") return route.continue();
     const respond = (json: unknown, status = 200) => route.fulfill({ json, status });
     switch (url.pathname) {
+      case "/healthz": return respond({ statements_enabled: true, private_beta: false });
       case "/v1/users/me": return respond({ id: "sample", mfa_enabled: true, display_name: "Example", email: "sample@example.test" });
       case "/v1/households/": return respond([{ id: "household", name: "Sample" }]);
       case "/v1/connections/":
@@ -195,6 +197,7 @@ test("stale provider consent asks for review and an unavailable provider stays o
     if (url.port !== "18127") return route.continue();
     const respond = (json: unknown, status = 200) => route.fulfill({ json, status });
     switch (url.pathname) {
+      case "/healthz": return respond({ statements_enabled: true, private_beta: false });
       case "/v1/users/me": return respond({ id: "sample", mfa_enabled: true, display_name: "Example", email: "sample@example.test" });
       case "/v1/households/": return respond([]);
       case "/v1/assistant/settings":

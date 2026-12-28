@@ -1,4 +1,4 @@
-"""Compute facts locally. An opted-in model may select one predefined next step."""
+"""Compute facts inside Woney. A separately opted-in model may explain them."""
 
 import logging
 import uuid
@@ -65,6 +65,9 @@ async def list_messages(db: AsyncSession, conversation_id: uuid.UUID) -> list[Me
 
 
 async def provider_for_user(db: AsyncSession, user_id: uuid.UUID):
+    if get_settings().public_beta:
+        # Paid model access in the beta is confined to metered, opted-in chat.
+        return None
     # Recheck consent at the point of use, independent of already-loaded user objects.
     provider = get_settings().suggestion_provider
     if not provider or not await db.scalar(select(User.ai_enabled).where(
@@ -147,6 +150,27 @@ def _next_step(action: str, pattern: AdviceSignal, reply: OfflineReply, by_merch
 
 async def chat(db: AsyncSession, conversation: Conversation, user_text: str) -> Message:
     question = redact_user_text(user_text)
+    if get_settings().public_beta:
+        from app.assistant.evidence import evidence_for
+        from app.assistant.generated import consent, generate
+
+        await consent(db, conversation.user_id)
+        recent = await db.scalars(
+            select(Message.content)
+            .where(Message.conversation_id == conversation.id, Message.role == "user")
+            .order_by(Message.created_at.desc(), Message.id.desc()).limit(5)
+        )
+        history = list(recent)
+        evidence = await evidence_for(db, conversation.household_id, question, history)
+        reply = await generate(db, conversation.user_id, evidence)
+        if not history and conversation.title == "Chat":
+            conversation.title = evidence.brief.topic.replace("_", " ").capitalize()
+        return await _store_turn(db, conversation, question, reply, "ai_answer")
+    return await _legacy_chat(db, conversation, question)
+
+
+async def _legacy_chat(db: AsyncSession, conversation: Conversation, question: str) -> Message:
+    """Existing development-only calculation and suggestion fixtures."""
     previous = await db.scalar(
         select(Message.content)
         .where(Message.conversation_id == conversation.id, Message.role == "user")
@@ -182,6 +206,12 @@ async def chat(db: AsyncSession, conversation: Conversation, user_text: str) -> 
             "help": "Using Woney", "overview": "Financial overview", "goals": "Goal progress",
             "net_worth": "Account balances", "cash_flow": "Cash flow", "budget": "Budget progress",
         }.get(intent, intent.replace("_", " ").capitalize() + " in " + arguments["currency"])
+    return await _store_turn(db, conversation, question, reply, source)
+
+
+async def _store_turn(
+    db: AsyncSession, conversation: Conversation, question: str, reply: str, source: str | None
+) -> Message:
     db.add(Message(conversation_id=conversation.id, role="user", content=question))
     await db.flush()
     assistant = Message(

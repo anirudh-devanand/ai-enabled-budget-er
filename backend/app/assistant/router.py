@@ -31,31 +31,46 @@ class SettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
     provider: Provider | None = None
+    generated_chat: StrictBool = False
 
 
 class AssistantSettings(BaseModel):
     enabled: bool
     available: bool
     provider: Provider | None
+    generated_chat: bool | None = None
 
 
-@router.get("/settings")
+@router.get("/settings", response_model_exclude_unset=True)
 async def settings(user: CurrentUser) -> AssistantSettings:
-    provider = get_settings().suggestion_provider
+    config = get_settings()
+    provider = config.suggestion_provider
+    if config.public_beta:
+        available = provider == "openai" and bool(config.openai_api_key)
+        return AssistantSettings(
+            enabled=bool(available and user.ai_chat_consent and user.ai_enabled and user.ai_provider == provider),
+            available=available, provider=provider if available else None, generated_chat=True,
+        )
     return AssistantSettings(
         enabled=bool(provider and user.ai_enabled and user.ai_provider == provider),
         available=provider is not None, provider=provider,
     )
 
 
-@router.patch("/settings")
+@router.patch("/settings", response_model_exclude_unset=True)
 async def update_settings(body: SettingsUpdate, user: CurrentUser, db: DbDep) -> AssistantSettings:
     provider = get_settings().suggestion_provider
+    if body.enabled and (
+        body.generated_chat != get_settings().public_beta
+        or (body.generated_chat and (provider != "openai" or not get_settings().openai_api_key))
+    ):
+        raise HTTPException(409, "Chat settings changed. Reload and review the provider.")
     # Older clients describe Anthropic only. Fail closed on stale or missing disclosures.
     if body.enabled and (not provider or (body.provider or "anthropic") != provider):
         raise HTTPException(409, "Suggestion settings changed. Reload and review the provider.")
     user.ai_provider = provider if body.enabled else None
     user.ai_enabled = body.enabled
+    user.ai_chat_consent = body.enabled and body.generated_chat
     await db.commit()
     return await settings(user)
 
@@ -178,6 +193,8 @@ async def send_message(body: ChatRequest, convo: OwnedConversation, db: DbDep):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a question.")
     try:
         return await service.chat(db, convo, body.message.strip())
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(
             status.HTTP_500_INTERNAL_SERVER_ERROR,

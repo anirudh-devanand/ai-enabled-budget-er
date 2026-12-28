@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from email.utils import parseaddr
 
 import httpx
 
@@ -14,6 +15,19 @@ logger = logging.getLogger(__name__)
 def email_configured() -> bool:
     s = get_settings()
     return bool(s.resend_api_key and s.email_from)
+
+
+def public_email_available() -> bool:
+    """A Resend test sender only delivers to the owner's address."""
+    if not email_configured():
+        return False
+    address = parseaddr(get_settings().email_from or "")[1]
+    local, sep, domain = address.rpartition("@")
+    domain = domain.lower().rstrip(".")
+    return bool(
+        local and sep and "." in domain and not any(c.isspace() for c in address)
+        and domain != "resend.dev" and not domain.endswith(".resend.dev")
+    )
 
 
 async def _send_resend(to_email: str, subject: str, text: str) -> bool:
@@ -37,13 +51,13 @@ async def _send_resend(to_email: str, subject: str, text: str) -> bool:
                 },
                 json=payload,
             )
-        if resp.status_code >= 400:
+        if not resp.is_success:
             # Do not log full provider body (may echo recipient / message content).
             logger.warning("Resend email failed: status=%s", resp.status_code)
             return False
         return True
     except Exception:
-        logger.exception("Resend email request failed")
+        logger.warning("Resend email request failed")
         return False
 
 

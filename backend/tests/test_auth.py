@@ -130,7 +130,8 @@ async def test_mfa_enroll_activate_and_login_flow(client, register_payload):
     assert "access_token" not in body
 
     # Completing the challenge with a TOTP code yields tokens.
-    code = pyotp.TOTP(secret).now()
+    # The enrollment step was consumed. Simulate the next authenticator step.
+    code = pyotp.TOTP(secret).at(datetime.now(UTC) + timedelta(seconds=30))
     resp = await client.post(
         "/v1/auth/mfa/verify",
         json={"challenge_token": body["challenge_token"], "code": code},

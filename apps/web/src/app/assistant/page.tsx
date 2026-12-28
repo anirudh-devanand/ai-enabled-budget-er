@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   aiProviderName,
+  chatError,
   analyzeView,
   assistantReportPrompt,
   defaultView,
@@ -129,7 +130,14 @@ export default function AssistantPage() {
 function Conversation({ initial }: { initial: Chat }) {
   const router = useRouter();
   const [id, setId] = useState(initial.id);
-  const { settings } = useAssistantMode();
+  const { settings, error: settingsError } = useAssistantMode();
+  const [sampleOnly, setSampleOnly] = useState<boolean>();
+  useEffect(() => {
+    let active = true;
+    api.getBankStatus().then(s => { if (active) setSampleOnly(s.statements_enabled === false); })
+      .catch(() => { if (active) setSampleOnly(true); });
+    return () => { active = false; };
+  }, []);
   const ai = !!(settings?.enabled && settings?.available);
   const [history, setHistory] = useState<ConversationResponse[]>([]);
   const [historyFailed, historyError] = useState(false);
@@ -203,14 +211,14 @@ function Conversation({ initial }: { initial: Chat }) {
       setBusy(false);
     }
   }
-  async function preview(file: File) {
+  async function preview(file?: File) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
     setError("");
     try {
-      validateFile(file);
-      const result = await api.previewDocument({
+      if (file) validateFile(file);
+      const result = !file ? await api.previewSample(initial.household, "assistant") : await api.previewDocument({
         household_id: initial.household,
         purpose: "assistant",
         file,
@@ -237,7 +245,7 @@ function Conversation({ initial }: { initial: Chat }) {
     const labels = Array.from(
       new Set(rows.flatMap((r) => [merchantLabel(r), r.category_name || ""]).filter(Boolean)),
     );
-    const view = await api.promptView(question, analysis?.view ?? defaultView("CAD"), labels, !file && ai);
+    const view = await api.promptView(question, analysis?.view ?? defaultView("CAD"), labels, !file && ai && !settings?.generated_chat);
     show({ view, rows, prompt: question });
     setDraft("");
   }
@@ -323,6 +331,14 @@ function Conversation({ initial }: { initial: Chat }) {
         }
         return;
       }
+      if (!settings) {
+        setError(settingsError ? "Couldn’t check your AI settings. Reload or use a local report." : "Checking AI settings. Send your question again in a moment.");
+        return;
+      }
+      if (settings.generated_chat && !ai) {
+        setError(settings.available ? "Turn on AI assistance in Account to get a generated reply." : "AI chat is unavailable. Try a chart or a report.");
+        return;
+      }
       show(undefined);
       if (!conversation) {
         conversation = (await api.createConversation(initial.household)).id;
@@ -344,6 +360,8 @@ function Conversation({ initial }: { initial: Chat }) {
     } catch (err) {
       if (!active.current) return;
       if (isUnauthorized(err)) return router.replace("/login");
+      const detail = chatError(err);
+      if (detail) return setError(detail);
       const status = getApiStatus(err);
       if (conversation && (!status || status === 408 || status >= 500)) {
         await recover(conversation);
@@ -444,7 +462,7 @@ function Conversation({ initial }: { initial: Chat }) {
         <div className={styles.heading}>
           <h1>Ask Woney</h1>
           <Link className="mode-link" href="/account#ai">
-            {ai && !file ? aiProviderName(settings) : "Local tools"}
+            {ai && !file ? aiProviderName(settings) : settings?.generated_chat && !file ? "AI settings" : "Local tools"}
           </Link>
         </div>
         {empty && (
@@ -537,6 +555,9 @@ function Conversation({ initial }: { initial: Chat }) {
             }}
           />
           <div className={styles.actions}>
+            {sampleOnly === true ? (
+              <button type="button" disabled={busy} className="text-action" onClick={() => void preview()}>Sample statement</button>
+            ) : sampleOnly === false && <>
             <input
               ref={fileInput}
               type="file"
@@ -571,6 +592,7 @@ function Conversation({ initial }: { initial: Chat }) {
                 ))}
               </select>
             )}
+            </>}
             <span role="status">{busy ? "Checking your records…" : "Shift + Enter for a new line"}</span>
             <button className="btn btn-primary" type="submit" disabled={!draft.trim() || busy}>
               {busy ? "Checking…" : uncertain ? "Resend" : "Ask Woney"}
@@ -590,6 +612,7 @@ function Conversation({ initial }: { initial: Chat }) {
         <p className={styles.note} id="assistant-note">
           {file
             ? "Statement questions use filters on this device."
+            : settings?.generated_chat ? "Chats are saved. Reports use local calculations. AI replies can be wrong, so check the figures before making decisions."
             : "Chats are saved. Interactive reports are temporary. Attach a PDF or CSV to preview it privately in Woney."}
         </p>
         {empty && !draft && (

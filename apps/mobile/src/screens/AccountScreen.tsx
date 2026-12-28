@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useState, type ReactNode } from
 import { Switch, Text, View } from "react-native";
 import { aiDisclosure, type UserResponse } from "@woney/api-client";
 import { api } from "../api";
+import { VerificationSetup } from "./VerificationSetup";
 import { Action, Link, Notice, Page, ui } from "../components/Ledger";
 import { colors } from "../theme";
 import { allowCloudAI } from "../mobile";
@@ -16,7 +17,7 @@ function usePreferenceState() {
   const busy = preference.busy || change.busy;
   function update(next: boolean) {
     if (busy || error) return;
-    void change.run("save", async () => setConfirmed(await api.setAIEnabled(next, current?.provider)), (e) =>
+    void change.run("save", async () => setConfirmed(await api.setAIEnabled(next, current?.provider, current?.generated_chat)), (e) =>
       failure(e, "The preference couldn’t be saved. Check your settings again.", true));
   }
   function refresh() {
@@ -34,13 +35,17 @@ export function PreferenceProvider({ children }: { children: ReactNode }) {
   return <Preference.Provider value={value}>{children}</Preference.Provider>;
 }
 
+export function useChatSettings() {
+  return useContext(Preference)?.current;
+}
+
 export function useSuggestionMode() {
   const value = useContext(Preference);
   return allowCloudAI(value?.current, value?.busy, value?.error) ? value?.current : undefined;
 }
 
-export function AccountScreen({ user, onLogout, onConnect, onUpload }: {
-  user: UserResponse; onLogout: () => void; onConnect?: () => void; onUpload?: () => void;
+export function AccountScreen({ user, onChanged, onLogout, onConnect, onUpload }: {
+  user: UserResponse; onChanged: (user: UserResponse) => void; onLogout: () => void; onConnect?: () => void; onUpload?: () => void;
 }) {
   const { current, update, busy, error, refresh } = useContext(Preference)!;
   return (
@@ -48,8 +53,8 @@ export function AccountScreen({ user, onLogout, onConnect, onUpload }: {
       <View style={ui.form}>
         <Text style={ui.heading}>{user.display_name}</Text>
         <Text style={ui.detail}>{user.email}</Text>
-        <Text style={ui.detail}>Two-step verification is {user.mfa_enabled ? "on" : "off"}.</Text>
       </View>
+      <VerificationSetup user={user} onChanged={onChanged} />
       <Text style={ui.heading} accessibilityRole="header">Privacy</Text>
       <View style={ui.form}>
         <View style={ui.between}>
@@ -59,14 +64,14 @@ export function AccountScreen({ user, onLogout, onConnect, onUpload }: {
             trackColor={{ true: colors.positive }} onValueChange={update} />
         </View>
         {current && <Text style={ui.detail}>{aiDisclosure(current)}</Text>}
-        <Text style={ui.detail}>Woney calculates your totals. Chat and filters still work with suggestions off.</Text>
+        <Text style={ui.detail}>Woney calculates your totals. Charts and filters work with AI off.</Text>
         <Notice message={error} retry={refresh} />
         {!error && <Text style={ui.caption} accessibilityLiveRegion="polite">
-          {busy ? "Checking settings…" : current?.enabled ? "Suggestions are on." : "Suggestions are off."}
+          {busy ? "Checking settings…" : current?.enabled ? "AI assistance is on." : "AI assistance is off."}
         </Text>}
       </View>
       {onConnect && <Action secondary label="Manage connections" onPress={onConnect} />}
-      {onUpload && <Action secondary label="Upload documents" onPress={onUpload} />}
+      {onUpload && <Action secondary label="Statements" onPress={onUpload} />}
       <Link label="Sign out" onPress={onLogout} />
     </Page>
   );

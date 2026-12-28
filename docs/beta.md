@@ -1,5 +1,24 @@
 # Woney beta checks
 
+## Private deployment
+
+Production and Render use private beta safeguards. The public home page has an interactive sample. Only existing accounts can sign in. Use synthetic data with the temporary database.
+
+1. Check `/healthz` for a healthy database, `private_beta=true`, `email_signup_available=false`, `statements_enabled=false` and disabled bank provider modes. Provider configuration alone cannot verify delivery.
+2. Use the existing tester account. Restart any sign-in started before the migration. Verify the emailed code, add an authenticator and store the recovery codes privately. On later sign-ins, use a fresh authenticator or recovery code. The website renders enrollment QR codes locally. Expo Go uses the private setup key. Its social sign-in opens the Woney website and passes a single-use pairing code back through the tester.
+3. Under Add activity, try the sample bank twice and check that only one copy appears. Preview the sample statement, select rows and import. Personal CSV and PDF uploads stay closed, including through older clients.
+4. Enable AI assistance in Account. Ask about weekend versus weekday spending, then change the date range. Compare figures to Activity. Turn AI off and verify local reports still work. See [assistant limits](assistant-privacy.md).
+
+## Before opening registration
+
+- Keep `WONEY_BETA_SIGNUPS_ENABLED` and `WONEY_BETA_STATEMENTS_ENABLED` off pending explicit release approval. They are independent switches. No switch enables bank linking during this beta.
+- Confirm delivery from a verified sending domain. The [Resend test sender](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain) can send only to its owner. Test password reset and delivery with the authorized account.
+- Check Google account eligibility and the Woney web origin. Apple requires its own [App ID, Services ID and registered redirect](https://developer.apple.com/help/account/capabilities/configure-sign-in-with-apple-for-the-web/). Test both web callbacks and the Expo Go handoff with authorized testers.
+- Prepare a separate durable database. Run Alembic to head, rehearse backup and restore, verify encryption keys and preserve the used AI allowance before switching. Keep the previous database intact. Moving accounts and records needs separate approval.
+- Review public hosting terms, abuse controls, provider retention and phone distribution. Test with a signed build before a mobile store release.
+
+## Earlier development checks
+
 **Beta testing only.** Use isolated accounts, generated transactions and simulated providers. Local checks require no production credentials, bank data or customer messages.
 
 | Phase | Checked locally | Still needs live confirmation |

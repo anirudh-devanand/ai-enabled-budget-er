@@ -124,7 +124,7 @@ async def request_password_reset(
             return PasswordResetRequestResponse(message=GENERIC_MESSAGE)
         logger.warning("Password reset email failed to send for user_id=%s", user.id)
 
-    if settings.env in {"development", "test"}:
+    if settings.env in {"development", "test"} and not settings.public_beta and not email_configured():
         return PasswordResetRequestResponse(
             message=GENERIC_MESSAGE,
             delivery="dev_log",

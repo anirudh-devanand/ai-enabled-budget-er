@@ -164,6 +164,12 @@ class OfflineReply:
 def prepare_reply(intent: str, args: dict, results: dict[str, str]) -> OfflineReply:
     """Keep the local answer and any optional suggestion on the same selection."""
     data = {name: json.loads(raw) for name, raw in results.items()}
+    label, narrowed = select_spending(intent, args, data)
+    return OfflineReply(_format_reply(intent, args, data, label), data, narrowed)
+
+
+def select_spending(intent: str, args: dict, data: dict[str, Any]) -> tuple[str, bool]:
+    """Apply a merchant or category selection without generating any text."""
     label = ""
     narrowed = False
     if "get_spending_summary" in data:
@@ -195,7 +201,7 @@ def prepare_reply(intent: str, args: dict, results: dict[str, str]) -> OfflineRe
                 rows = []
         data["get_spending_summary"] = rows
         narrowed = len(rows) < count
-    return OfflineReply(_format_reply(intent, args, data, label), data, narrowed)
+    return label, narrowed
 
 
 def format_offline_reply(intent: str, args: dict, results: dict[str, str]) -> str:

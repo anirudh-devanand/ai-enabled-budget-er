@@ -33,7 +33,7 @@ export function AIOption() {
       <div>
         <h2>AI assistance</h2>
         {settings && <p>{aiDisclosure(settings)}</p>}
-        <p className="muted">Woney calculates your totals. Chat and filters still work with suggestions off.</p>
+        <p className="muted">Woney calculates your totals. Charts and filters work with AI off.</p>
         {(error || message) && (
           <p role="status">{error ? "Couldn’t check your setting. Reload to try again." : message}</p>
         )}
@@ -49,7 +49,7 @@ export function AIOption() {
           wait(true);
           say("");
           try {
-            set(await api.setAIEnabled(!settings.enabled, settings.provider));
+            set(await api.setAIEnabled(!settings.enabled, settings.provider, settings.generated_chat));
             say("Saved");
           } catch (err) {
             say(getApiStatus(err) === 409

@@ -1,5 +1,6 @@
 "use client";
 
+import { AuthenticatorSetup } from "@/components/AuthenticatorSetup";
 import { AIOption } from "@/components/AIOption";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -50,6 +51,7 @@ export default function AccountPage() {
   const [user, setUser] = useState<UserResponse | null>(null);
   const [householdId, setHouseholdId] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState("");
+  const [linksPaused, setLinksPaused] = useState(true);
   const [connections, setConnections] = useState<ConnectionResponse[]>([]);
   const [bankLoad, setBankLoad] = useState<"loading" | "ready" | "failed">("loading");
   const [disconnectId, setDisconnectId] = useState<string | null>(null);
@@ -74,12 +76,6 @@ export default function AccountPage() {
 
   const [mfaBusy, setMfaBusy] = useState(false);
   const [mfaError, setMfaError] = useState<string | null>(null);
-  const [mfaSecret, setMfaSecret] = useState<string | null>(null);
-  const [mfaUri, setMfaUri] = useState<string | null>(null);
-  const [mfaCode, setMfaCode] = useState("");
-  const [showManualSecret, setShowManualSecret] = useState(false);
-  const [disablePassword, setDisablePassword] = useState("");
-  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
 
   const load = useCallback(async () => {
     const [me, households] = await Promise.all([api.me(), api.listHouseholds()]);
@@ -94,7 +90,9 @@ export default function AccountPage() {
     }
 
     try {
-      setConnections(await api.listConnections(hid));
+      const [items, status] = await Promise.all([api.listConnections(hid), api.getBankStatus().catch(() => null)]);
+      setLinksPaused(!status || !!status.private_beta);
+      setConnections(items);
       setBankLoad("ready");
     } catch (err) {
       if (isUnauthorized(err)) throw err;
@@ -158,8 +156,9 @@ export default function AccountPage() {
   }
 
   useEffect(() => {
-    if (bankLoad !== "loading" && window.location.hash === "#connections") {
-      document.getElementById("connections")?.scrollIntoView({ block: "start" });
+    const target = window.location.hash.slice(1);
+    if (bankLoad !== "loading" && ["connections", "security"].includes(target)) {
+      document.getElementById(target)?.scrollIntoView({ block: "start" });
     }
   }, [bankLoad]);
 
@@ -255,64 +254,6 @@ export default function AccountPage() {
     }
   }
 
-  async function startMfaEnroll() {
-    setMfaBusy(true);
-    setMfaError(null);
-    setRecoveryCodes(null);
-    setShowManualSecret(false);
-    try {
-      const enrolled = await api.enrollMfa();
-      setMfaSecret(enrolled.secret);
-      setMfaUri(enrolled.otpauth_uri);
-      setMfaCode("");
-    } catch (err) {
-      if (isUnauthorized(err)) router.replace("/login");
-      else setMfaError(userFacingError(err, "Could not start MFA enrollment. Please try again."));
-    } finally {
-      setMfaBusy(false);
-    }
-  }
-
-  async function activateMfa() {
-    setMfaBusy(true);
-    setMfaError(null);
-    try {
-      const result = await api.activateMfa(mfaCode.trim());
-      setRecoveryCodes(result.recovery_codes);
-      setMfaSecret(null);
-      setMfaUri(null);
-      setMfaCode("");
-      setShowManualSecret(false);
-      const me = await api.me();
-      setUser(me);
-      setToast("Authenticator enabled");
-      setTimeout(() => setToast(null), 2500);
-    } catch (err) {
-      if (isUnauthorized(err)) router.replace("/login");
-      else setMfaError(userFacingError(err, "That code didn’t work. Try again."));
-    } finally {
-      setMfaBusy(false);
-    }
-  }
-
-  async function disableMfa() {
-    setMfaBusy(true);
-    setMfaError(null);
-    try {
-      await api.disableMfa(disablePassword || undefined);
-      setDisablePassword("");
-      const me = await api.me();
-      setUser(me);
-      setToast("Sign-in MFA turned off");
-      setTimeout(() => setToast(null), 2500);
-    } catch (err) {
-      if (isUnauthorized(err)) router.replace("/login");
-      else setMfaError(userFacingError(err, "Could not disable MFA. Please try again."));
-    } finally {
-      setMfaBusy(false);
-    }
-  }
-
   async function enableEmailMfa() {
     setMfaBusy(true);
     setMfaError(null);
@@ -325,22 +266,6 @@ export default function AccountPage() {
     } catch (err) {
       if (isUnauthorized(err)) router.replace("/login");
       else setMfaError(userFacingError(err, "Could not enable MFA. Please try again."));
-    } finally {
-      setMfaBusy(false);
-    }
-  }
-
-  async function regenRecoveryCodes() {
-    setMfaBusy(true);
-    setMfaError(null);
-    try {
-      const result = await api.regenerateRecoveryCodes();
-      setRecoveryCodes(result.recovery_codes);
-      setToast("New recovery codes generated");
-      setTimeout(() => setToast(null), 2500);
-    } catch (err) {
-      if (isUnauthorized(err)) router.replace("/login");
-      else setMfaError(userFacingError(err, "Could not regenerate codes. Please try again."));
     } finally {
       setMfaBusy(false);
     }
@@ -377,7 +302,7 @@ export default function AccountPage() {
         {householdId && (
           <div className="page-actions">
             <Link href={`/connect?household=${householdId}`} className="btn btn-primary">
-              Link a bank
+              Add accounts
             </Link>
           </div>
         )}
@@ -419,141 +344,21 @@ export default function AccountPage() {
         </section>
 
         <section className="account-panel" id="security">
-          <h3>Security</h3>
-          <p className="panel-lede">
-            Sign-in MFA is on by default: we email you a code each time you sign in. You can add an
-            authenticator app as a backup, or turn MFA off later.
-          </p>
+          <h3>Two-step verification</h3>
           {user.mfa_enabled ? (
-            <>
-              <p className="muted" style={{ marginTop: 0 }}>
-                Email MFA is <strong>on</strong>
-                {user.authenticator_enabled ? " · Authenticator app linked" : ""}.
-              </p>
-              {!user.authenticator_enabled && !mfaSecret && (
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={startMfaEnroll}
-                  disabled={mfaBusy}
-                  style={{ marginRight: 8 }}
-                >
-                  {mfaBusy ? "Starting…" : "Add authenticator app"}
-                </button>
-              )}
-              {user.authenticator_enabled && (
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={regenRecoveryCodes}
-                  disabled={mfaBusy}
-                  style={{ marginRight: 8 }}
-                >
-                  {mfaBusy ? "Working…" : "Regenerate recovery codes"}
-                </button>
-              )}
-              <div className="stack" style={{ gap: 10, marginTop: 14, maxWidth: 360 }}>
-                <div className="field">
-                  <label htmlFor="disable-mfa-password">Password to turn MFA off</label>
-                  <input
-                    id="disable-mfa-password"
-                    type="password"
-                    autoComplete="current-password"
-                    value={disablePassword}
-                    onChange={(e) => setDisablePassword(e.target.value)}
-                    placeholder={user.email.includes("@") ? "Required if you use a password" : ""}
-                  />
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  onClick={disableMfa}
-                  disabled={mfaBusy}
-                >
-                  Turn off MFA
-                </button>
-              </div>
-            </>
+            <AuthenticatorSetup linked={!!user.authenticator_enabled}
+              onLinked={() => setUser({ ...user, mfa_enabled: true, authenticator_enabled: true })} />
           ) : (
             <>
-              <p className="muted" style={{ marginTop: 0 }}>
-                MFA is <strong>off</strong>. Bank linking requires it to be on.
-              </p>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={enableEmailMfa}
-                disabled={mfaBusy}
-              >
+              <p className="panel-lede">Protect your next sign-in with a code sent to your email.</p>
+              <button type="button" className="btn btn-primary" onClick={enableEmailMfa} disabled={mfaBusy}>
                 {mfaBusy ? "Enabling…" : "Turn on email MFA"}
               </button>
+              {mfaError && <p role="alert" className="error">{mfaError}</p>}
             </>
           )}
-          {mfaSecret ? (
-            <div className="stack" style={{ gap: 12, marginTop: 16 }}>
-              <p className="muted" style={{ marginTop: 0 }}>
-                Scan this QR code with your authenticator app, then enter the 6-digit code.
-              </p>
-              {mfaUri && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(mfaUri)}`}
-                  alt="Authenticator QR code"
-                  width={200}
-                  height={200}
-                  style={{ borderRadius: 12, background: "#fff", padding: 8 }}
-                />
-              )}
-              <button
-                type="button"
-                className="btn btn-ghost"
-                onClick={() => setShowManualSecret((v) => !v)}
-              >
-                {showManualSecret ? "Hide manual setup" : "Can’t scan? Enter key manually"}
-              </button>
-              {showManualSecret && (
-                <div className="field">
-                  <label htmlFor="mfa-secret">Secret key</label>
-                  <input id="mfa-secret" value={mfaSecret} readOnly className="mono" />
-                </div>
-              )}
-              <div className="field">
-                <label htmlFor="mfa-code">Authenticator code</label>
-                <input
-                  id="mfa-code"
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  value={mfaCode}
-                  onChange={(e) => setMfaCode(e.target.value)}
-                  placeholder="6-digit code"
-                />
-              </div>
-              {mfaError && <div className="error">{mfaError}</div>}
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={activateMfa}
-                disabled={mfaBusy || mfaCode.trim().length < 6}
-              >
-                {mfaBusy ? "Activating…" : "Confirm authenticator"}
-              </button>
-            </div>
-          ) : (
-            mfaError && <div className="error" style={{ marginTop: 12 }}>{mfaError}</div>
-          )}
-          {recoveryCodes && recoveryCodes.length > 0 && (
-            <div style={{ marginTop: 16 }}>
-              <p className="muted" style={{ marginTop: 0 }}>
-                Save these recovery codes somewhere safe — each works once.
-              </p>
-              <ul className="mono" style={{ fontSize: "0.85rem", paddingLeft: 18 }}>
-                {recoveryCodes.map((c) => (
-                  <li key={c}>{c}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </section>      </div>
+        </section>
+      </div>
 
       <div className="section-title" id="connections">Linked banks</div>
       <div className="list-card" style={{ marginBottom: 28, overflow: "hidden" }}>
@@ -596,8 +401,8 @@ export default function AccountPage() {
                   </>
                 ) : (
                   <>
-                    {(c.status === "reauth" && c.provider === "plaid") ||
-                      (c.provider === "flinks" && (c.status === "reauth" || c.status === "error")) ? (
+                    {!linksPaused && ((c.status === "reauth" && c.provider === "plaid") ||
+                      (c.provider === "flinks" && (c.status === "reauth" || c.status === "error"))) ? (
                       <Link
                         className="btn btn-primary"
                         href={reconnectPath({
@@ -609,7 +414,7 @@ export default function AccountPage() {
                         Reconnect with {c.provider === "flinks" ? "Flinks" : "Plaid"}
                       </Link>
                     ) : null}
-                    {c.status !== "reauth" && (
+                    {!linksPaused && c.status !== "reauth" && (
                       <button
                         type="button"
                         className="btn btn-ghost"
@@ -636,6 +441,8 @@ export default function AccountPage() {
                   ? c.provider === "flinks"
                     ? "Woney will stop syncing and forget this bank login. Your past activity stays in Woney. This won’t delete records at Flinks."
                     : "Disconnect this bank? Woney will stop syncing it and keep your imported accounts and transactions."
+                  : linksPaused && c.status !== "disconnected"
+                    ? "Sync is paused. Your imported activity remains available."
                   : c.status === "pending"
                     ? "Bank linked. Transactions are still being prepared. Choose Sync in a few minutes."
                     : c.status === "error"
@@ -659,7 +466,7 @@ export default function AccountPage() {
             </p>
             {householdId && (
               <Link href={`/connect?household=${householdId}`} className="btn btn-primary">
-                Link a bank
+                Add accounts
               </Link>
             )}
           </div>

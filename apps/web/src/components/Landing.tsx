@@ -40,10 +40,10 @@ function sampleFlow(currency: string): SankeyResponse {
 }
 
 const questions = [
-  ["How do I add an account?", "Choose Link accounts from Home. Use Plaid or Flinks for supported banks, SnapTrade for brokerages, or upload a PDF or CSV statement. Live connections and imports require multi-factor authentication."],
-  ["What if my bank isn’t supported?", "Choose Upload documents and select your statement currency. Imported transactions appear in Activity and spending reports. A statement alone does not establish your current balance."],
+  ["Who can use Woney?", "Anyone can explore the sample above. Sign-in is limited to existing testers while Woney is in private beta."],
+  ["Can I connect my bank?", "Live connections and personal uploads are paused. Testers can add six months of sample activity or select transactions from a sample statement."],
   ["Does Woney convert my US dollars?", "No. Canadian and US dollar balances are shown separately. Change the currency in Insights to review spending and income in that currency."],
-  ["Can Woney trade or transfer money?", "Woney is for tracking and planning. Its brokerage connections are read-only. Recording a goal contribution only updates your progress in Woney."],
+  ["Can Woney trade or transfer money?", "Woney is for tracking and planning. Recording a goal contribution only updates your progress in Woney."],
 ];
 
 export function Landing() {
@@ -52,7 +52,7 @@ export function Landing() {
   const [nav, setNav] = useState(false);
   const [feature, setFeature] = useState(0);
   const features = [
-    ["Accounts", "Connect a bank or brokerage, or upload a statement. See holdings and cash separately without losing sight of the total."],
+    ["Accounts", "See how chequing, savings and credit card balances add up. Explore a sample household in Canadian and US dollars."],
     ["Spending", "Filter transactions by merchant or category. Correct a category and apply the change to matching transactions."],
     ["Budgets", "Use your spending history to set category targets. See what you’ve spent and how much room is left."],
     ["Goals", "Pick a target and a deadline. See how much to save each month and track contributions along the way."],
@@ -73,8 +73,7 @@ export function Landing() {
       </nav>
       <div className="mast-actions">
         <ThemeToggle compact/>
-        <Link href="/login" className="sign-in">Sign in</Link>
-        <Link className="button start" href="/register">Get started</Link>
+        <Link className="sign-in" href="/login">Sign in</Link>
         <button className="menu" aria-controls="site-nav" aria-expanded={nav} onClick={() => setNav(v => !v)} aria-label={nav ? "Close menu" : "Open menu"}>
           <svg aria-hidden viewBox="0 0 24 24" width="24" stroke="currentColor" strokeWidth="2">
             <path d={nav ? "M5 5l14 14M5 19L19 5" : "M2 7h20M2 16h20"}/>
@@ -88,10 +87,10 @@ export function Landing() {
         <div className="wrap">
         <div className="cover-copy">
           <h1>Your money,<br/>in clear view.</h1>
-          <p>Track spending, investments and savings goals in one place. Built for life in Canada.</p>
+          <p>Track spending, investments and savings goals in one place. Now in private beta.</p>
           <div className="cover-actions">
-            <Link className="button" href="/register">Create an account</Link>
-            <a href="#preview" className="see">Explore a sample
+            <a className="button" href="#preview">Explore a sample</a>
+            <a href="#features" className="see">See features
               <svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden><path d="M3 6l6 6 6-6"/></svg>
             </a>
           </div>

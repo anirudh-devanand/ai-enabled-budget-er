@@ -267,7 +267,7 @@ export default function TransactionsPage() {
           <p>Review transactions and teach Woney how to categorize similar purchases.</p>
         </div>
         <Link className="btn btn-ghost" href="/connect?tab=documents">
-          Upload documents
+          Statements
         </Link>
       </div>
 

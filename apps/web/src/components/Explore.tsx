@@ -40,7 +40,7 @@ export function Prompt({
   const [busy, wait] = useState(false);
   const [error, fail] = useState("");
   const { settings } = useAssistantMode();
-  const ai = !localOnly && !!(settings?.enabled && settings?.available);
+  const ai = !localOnly && !settings?.generated_chat && !!(settings?.enabled && settings?.available);
   const feedback = error || (!busy && !value && viewSourceText(view));
   const latest = useRef(view);
   latest.current = view;

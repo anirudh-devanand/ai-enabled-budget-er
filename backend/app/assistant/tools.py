@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import extract, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.assistant.privacy import redact_user_text, sanitize_tool_payload
@@ -50,6 +50,9 @@ async def run_tool(
             .join(BankConnection, BankConnection.id == Account.connection_id)
             .where(scope, Transaction.date <= end)
         )
+        if arguments.get("day_group") in {"weekdays", "weekends"}:
+            weekend = extract("dow", Transaction.date).in_((0, 6))
+            base = base.where(weekend if arguments["day_group"] == "weekends" else ~weekend)
         if name == "get_cash_summary":
             income, spending = (await db.execute(base.with_only_columns(
                 func.sum(Transaction.amount).filter(Transaction.amount > 0),
@@ -83,9 +86,17 @@ async def run_tool(
         group = Merchant if by_merchant else Category
         key = TransactionEnrichment.merchant_id if by_merchant else TransactionEnrichment.category_id
         amounts = func.sum(Transaction.amount)
+        grouped = base.outerjoin(TransactionEnrichment, Transaction.id == TransactionEnrichment.transaction_id)
+        # A category compared with one merchant excludes just that merchant,
+        # using the actual transaction categories rather than assuming a match.
+        if not by_merchant and arguments.get("exclude_merchant"):
+            exclude = arguments["exclude_merchant"]
+            names = ["Amazon", "Amazon Prime"] if exclude == "Amazon" else [exclude]
+            grouped = grouped.outerjoin(Merchant, TransactionEnrichment.merchant_id == Merchant.id).where(
+                Merchant.name.is_(None) | Merchant.name.not_in(names)
+            )
         rows = await db.execute(
-            base.outerjoin(TransactionEnrichment, Transaction.id == TransactionEnrichment.transaction_id)
-            .outerjoin(group, key == group.id)
+            grouped.outerjoin(group, key == group.id)
             .where(Transaction.amount < 0)
             .with_only_columns(group.name, amounts)
             .select_from(Transaction)

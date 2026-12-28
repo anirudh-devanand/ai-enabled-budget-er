@@ -17,7 +17,7 @@ export function storeMfaChallenge(result: MfaChallengeResponse) {
   }
 }
 
-export function readMfaChallenge(): MfaChallengeResponse | null {
+export function readMfaChallenge(): (MfaChallengeResponse & { offerSetup?: boolean; mobile?: boolean }) | null {
   if (typeof sessionStorage === "undefined") return null;
   try {
     const raw = sessionStorage.getItem(MFA_CHALLENGE_KEY);
@@ -39,10 +39,11 @@ export function clearMfaChallenge() {
 }
 
 /** Keep the temporary challenge inside this tab, out of browser history. */
-export function mfaChallengeHref(result: MfaChallengeResponse): string {
-  storeMfaChallenge(result);
+export function mfaChallengeHref(result: MfaChallengeResponse, offerSetup = false, mobile = false): string {
+  const pending = { ...result, offerSetup, mobile };
+  storeMfaChallenge(pending);
   return readMfaChallenge()?.challenge_token === result.challenge_token
-    ? "/login/mfa"
+    ? (mobile ? "/login/pair" : "/login/mfa")
     : loginWithMfaTimeoutHref("Enable browser storage and sign in again.");
 }
 

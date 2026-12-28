@@ -14,6 +14,7 @@ from app.account.email import email_configured, send_deletion_code
 from app.account.models import AccountDeletionChallenge
 from app.account.schemas import DeleteRequestResponse
 from app.auth.service import authenticator_enabled, verify_mfa_code, verify_totp
+from app.core.config import get_settings
 from app.core.security import hash_refresh_token, verify_password
 from app.households.models import Household, HouseholdMember
 from app.users.models import User
@@ -99,7 +100,13 @@ async def request_deletion(db: AsyncSession, user: User) -> DeleteRequestRespons
             code=None,
         )
 
-    # No email provider and no MFA — return the OTP once (hashed at rest).
+    settings = get_settings()
+    if settings.env not in {"development", "test"} or settings.public_beta or email_configured():
+        challenge.consumed_at = _utcnow()
+        await db.commit()
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Could not send a deletion code.")
+
+    # Only isolated development and test accounts receive an inline code.
     return DeleteRequestResponse(
         delivery="inline",
         expires_in_seconds=OTP_TTL_SECONDS,
@@ -182,7 +189,7 @@ async def confirm_deletion(
 
     otp_ok = _code_matches_challenge(challenge, code)
     mfa_ok = False
-    if user.mfa_enabled and not otp_ok:
+    if user.mfa_enabled and authenticator_enabled(user) and not otp_ok:
         # Prefer TOTP for MFA users; recovery codes also accepted via verify_mfa_code.
         cleaned = code.strip()
         if len(cleaned) <= 8 and cleaned.isdigit():

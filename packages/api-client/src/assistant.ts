@@ -9,6 +9,9 @@ export function aiProviderName(settings?: AISettings) {
 }
 
 export function aiDisclosure(settings?: AISettings) {
+  if (settings?.generated_chat) return settings.available
+    ? "When you turn on AI assistance, OpenAI writes replies from broad patterns and anonymous placeholders. Woney adds the amounts and names here. Questions, statements and exact figures stay out of model requests."
+    : "AI chat is unavailable. You can still use charts, filters and reports.";
   if (settings?.provider === "presets")
     return "Woney uses saved GPT suggestions for charts, categories and next steps. No data goes to an external model.";
   if (!settings?.available) return "AI suggestions are currently unavailable.";
@@ -69,4 +72,17 @@ export function viewSourceText(view: ViewSpec) {
   if (source === "group" && view.chart !== "line" && view.chart !== "list" && !view.compare)
     return saved ? "Saved GPT suggestion for this grouping." : "AI chose the grouping.";
   return "View set locally.";
+}
+
+export function chatError(error: unknown): string | undefined {
+  const code = (error as { data?: { detail?: { code?: unknown } } } | null)?.data?.detail?.code;
+  switch (code) {
+    case "AI_CONSENT_REQUIRED": return "Turn on AI assistance in Account to get a generated reply. Charts and filters work without it.";
+    case "AI_BUDGET_EXHAUSTED": return "Woney’s shared AI allowance is used up. You can still explore reports and filters.";
+    case "AI_LIMIT_REACHED": return "The assistant has reached its request limit. Try again later.";
+    case "AI_UNAVAILABLE": return "Woney couldn’t get a verified reply from OpenAI. Try again later or use a report.";
+    case "AI_NO_DATA": return "No matching records were found. Try another date range or load sample activity.";
+    case "AI_NEEDS_DETAIL": return "Ask about your spending, income, balances, budget or goals. Include a merchant or time period to narrow the question.";
+    default: return undefined;
+  }
 }

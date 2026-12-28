@@ -13,6 +13,7 @@ type PendingSignIn = {
   redirect: string;
   provider: string;
   intent: OAuthIntent;
+  mobile?: boolean;
 };
 
 export function consumeSignIn(state: string | null): PendingSignIn | null {
@@ -89,13 +90,15 @@ type Props = {
   /** signup → existing emails are rejected and sent to login; login → normal SSO. */
   intent?: OAuthIntent;
   loading?: boolean;
+  mobile?: boolean;
+  disabled?: boolean;
 };
 
-export function SsoButtons({ providers, intent = "login", loading = false }: Props) {
+export function SsoButtons({ providers, intent = "login", loading = false, mobile = false, disabled = false }: Props) {
   const reduce = useReducedMotion();
   const [issue, setIssue] = useState("");
   const [opening, setOpening] = useState<string | null>(null);
-  const enabled = providers.filter((p) => p.enabled && p.auth_url);
+  const enabled = providers.filter(p => p.enabled && (p.auth_url || (p.id === "google" && p.client_id)));
 
   useEffect(() => {
     const reset = () => setOpening(null);
@@ -104,7 +107,14 @@ export function SsoButtons({ providers, intent = "login", loading = false }: Pro
   }, []);
 
   function start(p: OAuthProvider) {
-    if (!p.auth_url || opening) return;
+    if (opening || disabled) return;
+    if (p.id === "google" && p.client_id && !p.auth_url) {
+      setOpening(p.id);
+      // The Google script runs only on its own document, outside password and code forms.
+      window.location.assign("/login/google?intent=" + intent + (mobile ? "&mobile=1" : ""));
+      return;
+    }
+    if (!p.auth_url) return;
     const origins: Record<string, string> = {
       google: "https://accounts.google.com",
       apple: "https://appleid.apple.com",
@@ -125,7 +135,7 @@ export function SsoButtons({ providers, intent = "login", loading = false }: Pro
       return;
     }
     try {
-      const pending: PendingSignIn = { state, redirect, provider: p.id, intent };
+      const pending: PendingSignIn = { state, redirect, provider: p.id, intent, mobile };
       sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
     } catch {
       setIssue("Allow site storage in this browser to sign in.");
@@ -152,7 +162,7 @@ export function SsoButtons({ providers, intent = "login", loading = false }: Pro
             key={p.id}
             type="button"
             className="sso-btn"
-            disabled={opening !== null}
+            disabled={disabled || opening !== null}
             whileTap={reduce ? undefined : { scale: 0.985 }}
             transition={{ duration: 0.16, ease: ENTER_EASE }}
             onClick={() => start(p)}
@@ -163,7 +173,7 @@ export function SsoButtons({ providers, intent = "login", loading = false }: Pro
         ))}
       </div>
       {issue && <p role="alert">{issue}</p>}
-      <div className="sso-divider">or use email</div>
+      {!mobile && <div className="sso-divider">or use email</div>}
     </>
   );
 }

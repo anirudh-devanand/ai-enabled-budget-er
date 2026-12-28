@@ -5,6 +5,7 @@ from decimal import Decimal
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.connections import plaid_sync
 from app.connections.flinks import FlinksLogin, FlinksPending, FlinksProvider
 from app.connections.models import Account, BankConnection, Holding, Transaction
@@ -79,6 +80,7 @@ async def create_connection(
     login_id: str,
     *,
     provider: str = "flinks",
+    commit: bool = True,
     institution_name: str | None = None,
     plaid_item_id: str | None = None,
     plaid_env: str | None = None,
@@ -94,8 +96,11 @@ async def create_connection(
         plaid_institution_id=plaid_institution_id,
     )
     db.add(connection)
-    await db.commit()
-    await db.refresh(connection)
+    if commit:
+        await db.commit()
+        await db.refresh(connection)
+    else:
+        await db.flush()
     return connection
 
 
@@ -153,6 +158,8 @@ async def sync_connection(
     db: AsyncSession, connection: BankConnection, provider: BankProvider | PlaidProvider,
     *, plaid_warning_iat: int | None = None,
 ) -> BankConnection:
+    if get_settings().public_beta and connection.provider != "demo":
+        raise ProviderError("Bank synchronization is paused in the private beta.")
     is_plaid = connection.provider == "plaid"
     is_flinks = connection.provider == "flinks"
     if is_plaid or is_flinks:
@@ -440,6 +447,9 @@ async def sync_user_connections(
     ok = fail = skipped = 0
     reauth_required: list[dict] = []
     for connection in connections:
+        if get_settings().public_beta and connection.provider != "demo":
+            skipped += 1
+            continue
         if connection.provider == "csv" or connection.status == "disconnected":
             skipped += 1
             continue

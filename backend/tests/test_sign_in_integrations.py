@@ -118,6 +118,7 @@ async def test_single_sign_on_roundtrip(client, monkeypatch, provider):
 async def test_email_delivery_and_recovery(client, register_payload, monkeypatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "env", "production")
+    monkeypatch.setattr(settings, "beta_signups_enabled", True)
     monkeypatch.setattr(settings, "resend_api_key", "fixture-only")
     monkeypatch.setattr(settings, "email_from", "woney@example.com")
     sent = []
@@ -173,6 +174,7 @@ async def test_new_users_need_production_email_before_creation(
 ):
     settings = get_settings()
     monkeypatch.setattr(settings, "env", "production")
+    monkeypatch.setattr(settings, "beta_signups_enabled", True)
     monkeypatch.setattr(settings, "resend_api_key", "fixture-only")
     monkeypatch.setattr(settings, "email_from", None)
 

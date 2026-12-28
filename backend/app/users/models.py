@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, String, Text, Uuid, false
+from sqlalchemy import BigInteger, Boolean, DateTime, String, Text, Uuid, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -22,8 +22,10 @@ class User(Base):
     oauth_subject: Mapped[str | None] = mapped_column(String(255), default=None)
     # Encrypted TOTP secret; set during MFA enrollment, active once mfa_enabled.
     mfa_secret: Mapped[str | None] = mapped_column(String(255), default=None)
+    last_totp_step: Mapped[int | None] = mapped_column(BigInteger)
     ai_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     # An existing opt-in without a named provider does not authorize a new provider.
+    ai_chat_consent: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     ai_provider: Mapped[str | None] = mapped_column(String(16), default=None)
     mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     # JSON list of sha256 hex hashes for one-time MFA recovery codes.

@@ -61,7 +61,7 @@ export function TransactionsScreen({ householdId, onChanged, onConnect, onUpload
   return (
     <Page title="Activity">
       <View style={ui.between}>
-        <Link label="Upload documents" disabled={update.busy} onPress={onUpload} />
+        <Link label="Statements" disabled={update.busy} onPress={onUpload} />
         <Link label="View chart" onPress={() => onInsights({ ...view, chart: "bar" })} />
       </View>
       <View style={{ gap: 10 }}>

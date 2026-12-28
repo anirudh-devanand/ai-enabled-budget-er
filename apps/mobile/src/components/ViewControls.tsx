@@ -36,7 +36,7 @@ const examples: Record<Scope, string> = {
   holdings: "Show my largest holdings in a bar chart",
   goals: "Show active goals",
   budget: "Show categories over budget",
-  connections: "Show Plaid",
+  connections: "Show sample accounts",
   history: "Show chats about groceries",
 };
 
@@ -49,7 +49,7 @@ export function ViewControls({ scope, value, reset, onChange, labels = [], curre
   const [prompt, setPrompt] = useState("");
   const action = useAction();
   const mode = useSuggestionMode();
-  const suggest = !!mode && !localOnly && scope !== "history" && scope !== "connections";
+  const suggest = !!mode && !mode.generated_chat && !localOnly && scope !== "history" && scope !== "connections";
   const latest = useRef(value);
   latest.current = value;
   const feedback = viewSourceText(value);

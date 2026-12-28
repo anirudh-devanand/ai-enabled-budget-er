@@ -57,8 +57,13 @@ export default function OAuthCallbackPage() {
         const result = await api.loginWithOAuthCode(
           pending.provider, code, pending.redirect, pending.intent, state,
         );
+        if (pending.mobile && !isMfaChallenge(result)) {
+          await api.logout();
+          setError("Sign-in requires verification. Return to the app and start again.");
+          return;
+        }
         if (isMfaChallenge(result)) {
-          router.replace(mfaChallengeHref(result));
+          router.replace(mfaChallengeHref(result, pending.intent === "signup", pending.mobile));
           return;
         }
         kickoffBankSync();

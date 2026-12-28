@@ -1,3 +1,4 @@
+import hmac
 import json
 import secrets
 import uuid
@@ -5,11 +6,11 @@ from datetime import UTC, datetime, timedelta
 
 import pyotp
 from fastapi import HTTPException, status
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.models import AuthSession, MfaLoginChallenge
-from app.auth.schemas import MfaChallengeResponse, TokenPair
+from app.auth.schemas import MfaChallengeResponse, NativePairingResponse, TokenPair
 from app.core.config import get_settings
 from app.core.security import (
     create_access_token,
@@ -24,6 +25,8 @@ from app.users.models import User
 
 RECOVERY_CODE_COUNT = 10
 EMAIL_OTP_MAX_ATTEMPTS = 5
+EMAIL_CODES_PER_WINDOW = 6
+HANDOFF_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def authenticator_enabled(user: User) -> bool:
@@ -41,63 +44,98 @@ def _generate_email_otp() -> str:
     return f"{secrets.randbelow(1_000_000):06d}"
 
 
-async def issue_login_mfa_challenge(
-    db: AsyncSession, user: User
+def _code_digest(user_id: uuid.UUID, code: str) -> str:
+    # Bind short codes to the account and keep their verification key out of the database.
+    return hmac.digest(
+        get_settings().jwt_secret.encode(), f"woney:login:{user_id}:{code}".encode(), "sha256"
+    ).hex()
+
+
+def _challenge_response(
+    user: User, challenge: MfaLoginChallenge, dev_code: str | None = None
 ) -> MfaChallengeResponse:
-    """Create email OTP (primary) + JWT challenge. Authenticator is secondary if enrolled."""
-    from app.account.email import email_configured, send_login_mfa_code
-
-    now = datetime.now(UTC)
-    ttl = mfa_challenge_ttl_seconds()
-    await db.execute(
-        update(MfaLoginChallenge).where(
-            MfaLoginChallenge.user_id == user.id,
-            MfaLoginChallenge.consumed_at.is_(None),
-        ).values(consumed_at=now)
-    )
-
-    plain = _generate_email_otp()
-    expires_at = now + timedelta(seconds=ttl)
-    challenge = MfaLoginChallenge(
-        user_id=user.id, code_hash=hash_refresh_token(plain), expires_at=expires_at
-    )
-    db.add(challenge)
-    await db.commit()
-
-    emailed = False
-    if email_configured():
-        emailed = await send_login_mfa_code(user.email, plain)
-
-    totp_ok = authenticator_enabled(user)
-    dev_code: str | None = None
-    if emailed:
-        primary = "email"
-        message = "We sent a 6-digit code to your email."
-    elif totp_ok:
+    expires_at = challenge.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    if authenticator_enabled(user):
         primary = "totp"
-        message = "Enter the code from your authenticator app (or a recovery code)."
-    elif get_settings().env in {"development", "test"}:
+        message = "Enter the code from your authenticator app or a recovery code."
+    elif dev_code is not None:
         primary = "inline"
         message = "Use this development code to finish signing in."
-        dev_code = plain
     else:
-        challenge.consumed_at = datetime.now(UTC)
-        await db.commit()
-        raise HTTPException(
-            status.HTTP_503_SERVICE_UNAVAILABLE,
-            "We couldn't send a sign-in code. Try signing in again in a few minutes.",
-        )
-
+        primary = "email"
+        message = "We sent a 6-digit code to your email."
     return MfaChallengeResponse(
         challenge_token=create_mfa_challenge_token(
             user.id, challenge_id=challenge.id, expires_at=expires_at
         ),
         primary_method=primary,
-        totp_available=totp_ok,
+        totp_available=primary == "totp",
         message=message,
-        expires_in_seconds=ttl,
+        expires_in_seconds=max(1, int((expires_at - datetime.now(UTC)).total_seconds() + 0.999)),
         dev_code=dev_code,
     )
+
+
+async def invalidate_challenges(db: AsyncSession, user: User) -> None:
+    await db.execute(
+        update(MfaLoginChallenge).where(
+            MfaLoginChallenge.user_id == user.id,
+            MfaLoginChallenge.consumed_at.is_(None),
+        ).values(consumed_at=datetime.now(UTC), handoff_hash=None)
+    )
+
+
+async def issue_login_mfa_challenge(
+    db: AsyncSession, user: User, *, oauth: bool = False
+) -> MfaChallengeResponse:
+    """Require email until authenticator activation. Never bypass TOTP with an email."""
+    from app.account.email import email_configured, send_login_mfa_code
+
+    # Serialize sign-ins for this user, including OAuth callbacks and resends.
+    await db.refresh(user, with_for_update=True)
+    settings = get_settings()
+    now = datetime.now(UTC)
+    use_totp = authenticator_enabled(user)
+    if not use_totp and settings.env == "production":
+        recent = await db.scalar(
+            select(func.count()).select_from(MfaLoginChallenge).where(
+                MfaLoginChallenge.user_id == user.id,
+                MfaLoginChallenge.created_at >= now - timedelta(minutes=15),
+            )
+        )
+        if recent and recent >= EMAIL_CODES_PER_WINDOW:
+            raise HTTPException(429, "Too many codes requested. Try again in 15 minutes.")
+
+    plain = _generate_email_otp() if not use_totp else None
+    dev_code = None
+    if plain:
+        if email_configured():
+            delivered = await send_login_mfa_code(user.email, plain)
+        elif settings.env in {"development", "test"} and not settings.public_beta:
+            dev_code = plain
+            delivered = True
+        else:
+            delivered = False
+        if not delivered:
+            # No new challenge or OAuth account is committed on delivery failure.
+            # A previously delivered code remains usable until it expires.
+            raise HTTPException(
+                status.HTTP_503_SERVICE_UNAVAILABLE,
+                "We couldn't send a sign-in code. Try signing in again in a few minutes.",
+            )
+
+    await invalidate_challenges(db, user)
+    user.mfa_enabled = True
+    challenge = MfaLoginChallenge(
+        user_id=user.id, handoff_eligible=oauth,
+        code_hash=_code_digest(user.id, plain) if plain else "",
+        expires_at=datetime.now(UTC) + timedelta(seconds=mfa_challenge_ttl_seconds()),
+    )
+    db.add(challenge)
+    await db.commit()
+    return _challenge_response(user, challenge, dev_code)
 
 
 async def open_login_challenge(
@@ -115,6 +153,7 @@ async def open_login_challenge(
             User.id == user_id,
             User.mfa_enabled.is_(True),
             MfaLoginChallenge.id == challenge_id,
+            MfaLoginChallenge.handoff_hash.is_(None),
             MfaLoginChallenge.consumed_at.is_(None),
             MfaLoginChallenge.expires_at > datetime.now(UTC),
         )
@@ -132,16 +171,58 @@ async def verify_login_mfa(
     if challenge.attempt_count >= EMAIL_OTP_MAX_ATTEMPTS:
         return False
     challenge.attempt_count += 1
-    verified = (
-        len(cleaned) == 6 and cleaned.isdigit()
-        and secrets.compare_digest(challenge.code_hash, hash_refresh_token(cleaned))
-    )
-    if not verified and authenticator_enabled(user):
+    if authenticator_enabled(user):
         verified = verify_mfa_code(user, cleaned)
+    else:
+        verified = (
+            len(cleaned) == 6 and cleaned.isascii() and cleaned.isdigit()
+            and secrets.compare_digest(challenge.code_hash, _code_digest(user.id, cleaned))
+        )
     if verified:
         challenge.consumed_at = datetime.now(UTC)
     await db.commit()
     return verified
+
+
+async def pair_native_sign_in(db: AsyncSession, token: str) -> NativePairingResponse:
+    pending = await open_login_challenge(db, token)
+    if not pending or not pending[1].handoff_eligible or pending[1].attempt_count:
+        raise HTTPException(401, "Start social sign-in again.")
+    _, challenge = pending
+    code = "".join(secrets.choice(HANDOFF_ALPHABET) for _ in range(12))
+    # Replace the JWT's identifier. The original browser challenge can no
+    # longer be redeemed or used to resend a code, even after mobile claims it.
+    challenge.id = uuid.uuid4()
+    challenge.handoff_eligible = False
+    challenge.handoff_hash = hash_refresh_token(code)
+    expiry = challenge.expires_at
+    if expiry.tzinfo is None:
+        expiry = expiry.replace(tzinfo=UTC)
+    await db.commit()
+    return NativePairingResponse(
+        pairing_code=code, expires_in_seconds=max(1, int((expiry - datetime.now(UTC)).total_seconds()))
+    )
+
+
+async def claim_native_sign_in(db: AsyncSession, code: str) -> MfaChallengeResponse:
+    normalized = code.strip().replace("-", "").replace(" ", "").upper()
+    pending = (await db.execute(
+        select(User, MfaLoginChallenge)
+        .join(MfaLoginChallenge, MfaLoginChallenge.user_id == User.id)
+        .where(
+            User.mfa_enabled.is_(True),
+            MfaLoginChallenge.handoff_hash == hash_refresh_token(normalized),
+            MfaLoginChallenge.consumed_at.is_(None),
+            MfaLoginChallenge.expires_at > datetime.now(UTC),
+        )
+        .with_for_update()
+    )).one_or_none()
+    if not pending:
+        raise HTTPException(401, "Pairing code invalid or expired. Start social sign-in again.")
+    user, challenge = pending
+    challenge.handoff_hash = None
+    await db.commit()
+    return _challenge_response(user, challenge)
 
 
 async def issue_token_pair(
@@ -222,10 +303,19 @@ def build_mfa_enrollment(user: User) -> tuple[str, str, str]:
 
 
 def verify_totp(user: User, code: str) -> bool:
-    if not user.mfa_secret:
+    if not user.mfa_secret or not code.isascii() or not code.isdigit() or len(code) != 6:
         return False
-    secret = decrypt_secret(user.mfa_secret)
-    return pyotp.TOTP(secret).verify(code, valid_window=1)
+    totp = pyotp.TOTP(decrypt_secret(user.mfa_secret))
+    now = datetime.now(UTC)
+    for offset in (0, -1, 1):
+        at = now + timedelta(seconds=offset * totp.interval)
+        step = totp.timecode(at)
+        if user.last_totp_step is not None and step <= user.last_totp_step:
+            continue
+        if totp.verify(code, for_time=at):
+            user.last_totp_step = step
+            return True
+    return False
 
 
 def _normalize_recovery_code(code: str) -> str:

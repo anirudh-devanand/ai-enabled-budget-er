@@ -214,7 +214,7 @@ export default function DashboardPage() {
           <div className="page-header overview-head">
             <h1>{data.name ? "Hello, " + data.name : "Overview"}</h1>
             <Link className="btn btn-primary" href="/connect">
-              Link accounts
+              Add activity
             </Link>
           </div>
           <section className="ledger" aria-label="Balances" aria-busy={pending}>

@@ -41,6 +41,7 @@ from app.connections.schemas import (
 )
 from app.connections.snaptrade import SnapTradeProvider
 from app.connections.statement_upload import read_upload
+from app.connections.sample_statement import SampleRequest, ConfirmSample, sample_statement
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.deps import get_current_user
@@ -48,7 +49,17 @@ from app.enrichment.normalize import prettify_descriptor
 from app.enrichment.service import enrichment_maps
 from app.users.models import User
 
-router = APIRouter(prefix="/v1/connections", tags=["connections"])
+async def _bank_access(request: Request):
+    # Also protect clients installed before the beta, including deep links.
+    if not get_settings().public_beta:
+        return
+    path = request.scope["route"].path
+    if path.startswith(("/v1/connections/plaid/", "/v1/connections/flinks/", "/v1/connections/snaptrade/")) or path == "/v1/connections/plaid":
+        if not path.endswith("/disconnect"):
+            raise HTTPException(403, "Bank linking is paused in the private beta.")
+
+
+router = APIRouter(prefix="/v1/connections", tags=["connections"], dependencies=[Depends(_bank_access)])
 
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
@@ -532,12 +543,32 @@ async def list_household_holdings(
 
 async def _statement_upload(user: User, db: AsyncSession, request: Request, *, confirmation=False):
     await _require_mfa_enabled(user, db, request)
+    if not get_settings().statements_enabled:
+        raise HTTPException(403, "Personal statement uploads are paused. Use the sample statement.")
     upload = await read_upload(request, confirmation=confirmation)
     opts = upload.options
     await _require_membership(db, user, opts.household_id)
     if opts.purpose != "assistant" or confirmation:
         await _require_owner(db, user, opts.household_id)
     return upload
+
+
+@router.post("/import/sample/preview", response_model=statements.Preview)
+async def preview_sample(body: SampleRequest, user: CurrentUser, db: DbDep, request: Request, response: Response):
+    await _require_mfa_enabled(user, db, request)
+    await _require_membership(db, user, body.household_id)
+    if body.purpose == "import":
+        await _require_owner(db, user, body.household_id)
+    response.headers["Cache-Control"] = "private, no-store"
+    preview, *_ = await statements.review(db, user.id, sample_statement(body))
+    return preview
+
+
+@router.post("/import/sample/confirm", response_model=CsvImportResponse, status_code=201)
+async def confirm_sample(body: ConfirmSample, user: CurrentUser, db: DbDep, request: Request):
+    await _require_mfa_enabled(user, db, request)
+    await _require_owner(db, user, body.household_id)
+    return await statements.save(db, user.id, request, sample_statement(body))
 
 
 @router.post("/import/preview", response_model=statements.Preview)
@@ -620,6 +651,21 @@ async def create_connection(
     await _require_membership(db, user, body.household_id)
     await _require_owner(db, user, body.household_id)
     is_demo = body.login_id.startswith("demo-seed:")
+    if get_settings().public_beta and not is_demo:
+        raise HTTPException(403, "Bank linking is paused.")
+    if is_demo and get_settings().public_beta:
+        # Repeated taps or concurrent devices must not double the household's history.
+        if body.login_id != "demo-seed:scotia:180":
+            raise HTTPException(400, "Choose the sample bank.")
+        from app.households.models import Household
+        await db.scalar(select(Household.id).where(Household.id == body.household_id).with_for_update())
+        existing = await db.scalar(select(BankConnection).where(
+            BankConnection.household_id == body.household_id, BankConnection.provider == "demo",
+        ))
+        if existing:
+            if existing.status != "active":
+                await service.sync_connection(db, existing, provider)
+            return existing
     is_flinks_link = not is_demo and isinstance(provider, CompositeBankProvider)
     if is_flinks_link:
         if not get_settings().flinks_connect_url:
@@ -635,7 +681,9 @@ async def create_connection(
             raise HTTPException(409, "flinks_duplicate")
     else:
         connection = await service.create_connection(
-            db, body.household_id, body.login_id, provider="demo" if is_demo else "flinks"
+            db, body.household_id, body.login_id, provider="demo" if is_demo else "flinks",
+            # Hold the household lock until all sample rows have been saved.
+            commit=not (is_demo and get_settings().public_beta),
         )
     try:
         connection = await service.sync_connection(db, connection, provider)
@@ -702,6 +750,8 @@ async def resync_connection(
     if connection.status == "disconnected":
         raise HTTPException(409, "plaid_incompatible" if connection.provider == "plaid"
                             else "This bank is disconnected.")
+    if get_settings().public_beta and connection.provider != "demo":
+        raise HTTPException(403, "Bank synchronization is paused in the private beta.")
     if connection.provider == "csv":
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,

@@ -5,6 +5,11 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.responses import JSONResponse
+from app.account.email import public_email_available
+from app.core import ai_budget as _ai_budget  # noqa: F401  (register allowance table)
 from app.account.router import router as account_router
 from app.assistant.router import router as assistant_router
 from app.auth.router import router as auth_router
@@ -72,12 +77,25 @@ async def livez() -> dict:
     return {"status": "ok"}
 
 
+@app.exception_handler(RequestValidationError)
+async def safe_validation_error(request, exc: RequestValidationError):
+    # FastAPI's default validation detail can echo sensitive request fields.
+    if request.url.path.startswith(("/v1/auth/", "/v1/account/", "/v1/assistant/")):
+        return JSONResponse(
+            status_code=422, content={"detail": "Check the submitted fields and try again."},
+            headers={"Cache-Control": "no-store"},
+        )
+    return await request_validation_exception_handler(request, exc)
+
+
 @app.head("/healthz", include_in_schema=False)
 @app.get("/healthz", tags=["ops"])
 async def healthz() -> dict:
     """Bounded readiness probe, including database connectivity."""
     s = get_settings()
     flags = {
+        "private_beta": s.public_beta,
+        "statements_enabled": s.statements_enabled,
         "plaid_configured": s.plaid_configured,
         "plaid_env": s.plaid_env,
         "plaid_mode": s.plaid_mode,
@@ -86,7 +104,7 @@ async def healthz() -> dict:
         "flinks_connect_url": s.flinks_connect_url,
         "snaptrade_mode": "live" if s.snaptrade_configured else "disabled",
         "snaptrade_configured": s.snaptrade_configured,
-        "google_oauth_configured": s.google_oauth_configured,
+        "google_oauth_configured": bool(s.google_identity_client_id),
         "apple_oauth_configured": s.apple_oauth_configured,
         "microsoft_oauth_configured": s.microsoft_oauth_configured,
         "llm_configured": s.llm_outbound_enabled,
@@ -94,6 +112,7 @@ async def healthz() -> dict:
         "llm_enabled": bool(s.llm_enabled),
         "llm_privacy_strict": s.llm_privacy_strict,
         "email_configured": bool(s.resend_api_key and s.email_from),
+        "email_signup_available": public_email_available() and (not s.public_beta or s.beta_signups_enabled),
     }
     try:
         # Render must receive a response within five seconds. Bound the
@@ -102,7 +121,7 @@ async def healthz() -> dict:
             async with get_engine().connect() as conn:
                 if conn.dialect.name == "postgresql":
                     await conn.execute(text(
-                        "SELECT a.balance_verified, u.ai_enabled, u.ai_provider, "
+                        "SELECT a.balance_verified, u.ai_enabled, u.ai_provider, u.ai_chat_consent, "
                         "c.household_id, m.updated_at, b.plaid_cursor "
                         "FROM accounts a, users u, categories c, conversations m, bank_connections b LIMIT 0"
                     ))

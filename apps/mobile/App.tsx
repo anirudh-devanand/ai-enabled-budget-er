@@ -35,7 +35,7 @@ export default function App() {
       <SafeAreaView edges={["top"]} style={{ flex: 1, backgroundColor: user ? colors.sand : colors.text }}>
         <SafeAreaView edges={["bottom", "left", "right"]} style={{ flex: 1, backgroundColor: colors.card }}>
           <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={ui.grow}>
-            {user ? <PreferenceProvider key={user.id}><SignedIn user={user} onSignOut={() => setUser(null)} /></PreferenceProvider> :
+            {user ? <PreferenceProvider key={user.id}><SignedIn user={user} onChanged={next => setUser(current => current?.id === next.id ? next : current)} onSignOut={() => setUser(null)} /></PreferenceProvider> :
               <AuthScreen onSignedIn={setUser} />}
           </KeyboardAvoidingView>
         </SafeAreaView>
@@ -44,7 +44,9 @@ export default function App() {
   );
 }
 
-function SignedIn({ user, onSignOut }: { user: UserResponse; onSignOut: () => void }) {
+function SignedIn({ user, onChanged, onSignOut }: {
+  user: UserResponse; onChanged: (next: UserResponse) => void; onSignOut: () => void;
+}) {
   const [tab, setTab] = useState<Screen>("home");
   const [planTab, setPlanTab] = useState<"budget" | "goals">("budget");
   const [insights, setInsights] = useState<{ id: number; view?: ViewSpec }>({ id: 0 });
@@ -157,7 +159,7 @@ function SignedIn({ user, onSignOut }: { user: UserResponse; onSignOut: () => vo
           <Notice message={households.error ?? "No household found for this account."} retry={households.refresh} />}
       </View>}
       <Revision.Provider value={revision}>
-        {tab === "account" && <AccountScreen user={user} onLogout={logout}
+        {tab === "account" && <AccountScreen user={user} onChanged={onChanged} onLogout={logout}
           onConnect={household ? () => open("connect") : undefined}
           onUpload={household ? () => open("upload") : undefined} />}
         {household && visited.map((id) => (

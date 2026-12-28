@@ -11,11 +11,15 @@ import { afterSignIn } from "@/lib/afterSignIn";
 import { api } from "@/lib/api";
 import { kickoffBankSync } from "@/lib/bankSync";
 import { authErrorMessage, sanitizeUserMessage } from "@/lib/errors";
-import { mfaChallengeHref, storeMfaChallenge } from "@/lib/mfaChallenge";
+import { mfaChallengeHref } from "@/lib/mfaChallenge";
 
 function LoginInner() {
   const router = useRouter();
   const params = useSearchParams();
+  const via = params.get("mobile");
+  const mobile = via === "google" || via === "apple";
+  const signup = params.get("intent") === "signup";
+  const [open, setOpen] = useState<boolean>();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -28,12 +32,13 @@ function LoginInner() {
     api
       .listOAuthProviders()
       .then((r) => {
+        setOpen(r.email_signup_available !== false);
         setProviders(r.providers);
         setSsoNote(null);
       })
       .catch(() => {
         setProviders([]);
-        setSsoNote("Sign-in providers unavailable — check your connection and try again.");
+        setSsoNote("Sign-in providers unavailable. Check your connection and try again.");
       })
       .finally(() => setSsoLoading(false));
   }, []);
@@ -55,9 +60,8 @@ function LoginInner() {
     setError(null);
     setBusy(true);
     try {
-      const result = await api.login(email, password);
+      const result = await api.login(email.trim(), password);
       if (isMfaChallenge(result)) {
-        storeMfaChallenge(result);
         router.replace(mfaChallengeHref(result));
       } else {
         kickoffBankSync();
@@ -70,6 +74,35 @@ function LoginInner() {
     }
   }
 
+  if (mobile) {
+    const matching = providers.filter(p => p.id === via && p.enabled && (p.auth_url || (p.id === "google" && p.client_id)));
+    const closed = signup && open === false;
+    return (
+      <main className="auth">
+        <div className="auth-shell">
+          <AuthBrand headline="Finish on your phone." lede="Use this page only if you started sign-in from Woney on your phone." />
+          <section className="auth-panel">
+            <FadeIn y={10} className="auth-card">
+              <h1>Sign in to the app</h1>
+              {closed || (!ssoLoading && !matching.length) ? (
+                <p role="alert" className="sub">
+                  {closed ? "New registrations are paused during the private beta."
+                    : "This sign-in method is unavailable. Return to the app and sign in with email."}
+                </p>
+              ) : (
+                <>
+                  <p className="sub">Continue here, then enter the pairing code in the Woney app on your own phone.</p>
+                  <SsoButtons providers={matching} intent={signup ? "signup" : "login"} loading={ssoLoading} mobile />
+                </>
+              )}
+              <p className="alt"><Link href="/login">Sign in on the web instead</Link></p>
+            </FadeIn>
+          </section>
+        </div>
+      </main>
+    );
+  }
+
   return (
     <main className="auth">
       <div className="auth-shell">
@@ -80,8 +113,10 @@ function LoginInner() {
         <section className="auth-panel">
           <FadeIn y={10} className="auth-card">
             <h1>Welcome back</h1>
-            <p className="sub">Sign in to your Woney account</p>
-            <SsoButtons providers={providers} intent="login" loading={ssoLoading} />
+            <p className="sub">{open === false
+              ? "Woney is in private beta. Sign in with your existing account."
+              : "Sign in to your Woney account"}</p>
+            <SsoButtons providers={providers} intent="login" loading={ssoLoading} disabled={busy} />
             {ssoNote && !providers.length && !ssoLoading && <p className="muted">{ssoNote}</p>}
             <form onSubmit={submitLogin}>
               <div className="field">
@@ -116,8 +151,7 @@ function LoginInner() {
             </form>
             <p className="muted" style={{ marginTop: 16 }}>
               <Link href="/forgot-password">Forgot password?</Link>
-              {" · "}
-              <Link href="/register">Create account</Link>
+              {open === true && <>{" · "}<Link href="/register">Create account</Link></>}
             </p>
           </FadeIn>
         </section>

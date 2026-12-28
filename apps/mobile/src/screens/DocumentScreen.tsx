@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Keyboard, Linking, Pressable, Text, View } from "react-native";
 import { ApiError, documentTransactions, type DocumentInput, type DocumentPreview } from "@woney/api-client";
 import { api } from "../api";
@@ -6,7 +6,7 @@ import { Action, Field, Link, Notice, Page, ui } from "../components/Ledger";
 import { Segments } from "../components/ViewControls";
 import { connectUrl, dayLabel, initialRowSelection, statementType } from "../mobile";
 import { colors, money } from "../theme";
-import { failure, outcomeUnknown, useAction } from "./data";
+import { failure, outcomeUnknown, useAction, useData } from "./data";
 import { Analysis } from "./InsightsScreen";
 
 type Props = {
@@ -30,6 +30,8 @@ export function DocumentScreen(props: Props) {
   const [result, setResult] = useState<number>();
   const [pickerError, setPickerError] = useState(false);
   const action = useAction();
+  const policy = useData(useCallback(() => api.getBankStatus(), []));
+  const sample = policy.data?.statements_enabled === false;
   const size = 15;
   const rows = useMemo(() => preview ? documentTransactions(preview) : [], [preview]);
 
@@ -66,10 +68,10 @@ export function DocumentScreen(props: Props) {
   }
 
   function review() {
-    if (action.busy || !file || (!readOnly && !name.trim())) return;
+    if (action.busy || (!sample && (!file || (!readOnly && !name.trim())))) return;
     Keyboard.dismiss();
     void action.run("review", async () => {
-      const data = await api.previewDocument(input());
+      const data = sample ? await api.previewSample(householdId, readOnly ? "assistant" : "import") : await api.previewDocument(input());
       setPreview(data);
       setSelected(initialRowSelection(data.rows));
       setPage(0);
@@ -89,7 +91,9 @@ export function DocumentScreen(props: Props) {
   function confirm() {
     if (props.readOnly || action.busy || uncertain || !selected.length || !preview?.can_import) return;
     void action.run("confirm", async () => {
-      const { imported_transactions } = await api.confirmDocument(input(), preview.preview_id, selected);
+      const { imported_transactions } = sample
+        ? await api.confirmSample(householdId, preview.preview_id, selected)
+        : await api.confirmDocument(input(), preview.preview_id, selected);
       setResult(imported_transactions);
       setPreview(undefined);
       setSelected([]);
@@ -102,12 +106,20 @@ export function DocumentScreen(props: Props) {
   }
 
   return (
-    <Page key={preview ? "review" : "input"} title={readOnly ? "Explore a document" : "Upload documents"}>
+    <Page key={preview ? "review" : "input"} title={sample ? "Sample statement" : readOnly ? "Explore a document" : "Upload documents"}>
       {result != null && !props.readOnly ? (
         <View style={ui.form}>
           <Text style={ui.heading} accessibilityLiveRegion="polite">{result} {result === 1 ? "transaction" : "transactions"} imported</Text>
           <Action label="View activity" onPress={props.onActivity} />
-          <Link label="Upload another document" onPress={() => { setResult(undefined); setName(""); }} />
+          {!sample && <Link label="Upload another document" onPress={() => { setResult(undefined); setName(""); }} />}
+        </View>
+      ) : !policy.data ? (
+        <Notice info={!policy.error} message={policy.error || "Checking statement availability…"} retry={policy.error ? policy.refresh : undefined} />
+      ) : !preview && sample ? (
+        <View style={ui.form}>
+          <Text style={ui.heading}>Sample chequing</Text>
+          <Text style={ui.detail}>Explore ten fictional Canadian transactions. Personal PDF and CSV uploads are paused while storage is temporary.</Text>
+          <Action label="Preview statement" onPress={review} disabled={action.busy} busy={action.busy} />
         </View>
       ) : !preview ? (
         <>
@@ -151,7 +163,7 @@ export function DocumentScreen(props: Props) {
       ) : (
         <>
           <View style={ui.form}>
-            <Text style={ui.title}>{file?.name}</Text>
+            <Text style={ui.title}>{sample ? "Sample chequing" : file?.name}</Text>
             <Text style={ui.detail}>{preview.rows.length} rows · {preview.skipped} skipped</Text>
             <Text style={ui.detail}>{preview.reconciliation === "matched" ? "Statement totals match." :
               preview.reconciliation === "mismatch" ? "Statement totals don’t match." : "No statement total to check."}</Text>
@@ -162,7 +174,7 @@ export function DocumentScreen(props: Props) {
               </View>
             ))}
             {preview.issues.map((issue, index) => <Text key={index} style={[ui.detail, { color: colors.warning }]}>{issue}</Text>)}
-            <Link label="Change file or options" disabled={uncertain || action.busy}
+            <Link label={sample ? "Back to sample" : "Change file or options"} disabled={uncertain || action.busy}
               onPress={() => { setPreview(undefined); action.setError(""); }} />
           </View>
           {props.readOnly ? <>

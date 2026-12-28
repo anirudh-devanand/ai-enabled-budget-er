@@ -175,6 +175,7 @@ export interface CategoryResponse {
 }
 
 export interface OAuthProvider {
+  client_id?: string | null;
   id: string;
   name: string;
   enabled: boolean;
@@ -373,12 +374,15 @@ export interface SankeyResponse {
 }
 
 export interface AISettings {
+  generated_chat?: boolean;
   provider?: "openai" | "anthropic" | "presets" | null;
   enabled: boolean;
   available: boolean;
 }
 export type BankMode = "live" | "test" | "disabled";
 export interface BankStatus {
+  private_beta?: boolean;
+  statements_enabled?: boolean;
   plaid_mode: BankMode;
   flinks_mode: BankMode;
   snaptrade_mode: BankMode;

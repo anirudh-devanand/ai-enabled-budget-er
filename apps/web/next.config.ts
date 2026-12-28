@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 const apiOrigin = new URL(process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").origin;
-const securityHeaders = [
+const commonHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "X-Frame-Options", value: "DENY" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
@@ -13,6 +13,10 @@ const securityHeaders = [
     key: "Strict-Transport-Security",
     value: "max-age=31536000; includeSubDomains",
   },
+];
+
+const securityHeaders = [
+  ...commonHeaders,
   {
     key: "Content-Security-Policy",
     value: [
@@ -40,6 +44,27 @@ const nextConfig: NextConfig = {
       {
         source: "/:path*",
         headers: securityHeaders,
+      },
+      {
+        source: "/login/google",
+        headers: [
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" },
+          {
+            key: "Content-Security-Policy",
+            value: [
+              "default-src 'self'",
+              "script-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/client",
+              "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
+              "img-src 'self' data: https://*.googleusercontent.com",
+              "font-src 'self' data:",
+              `connect-src 'self' ${apiOrigin} https://accounts.google.com/gsi/`,
+              "frame-src https://accounts.google.com/gsi/",
+              "frame-ancestors 'none'",
+              "base-uri 'self'",
+              "form-action 'self'",
+            ].join("; "),
+          },
+        ],
       },
     ];
   },
