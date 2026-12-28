@@ -2,6 +2,8 @@
 
 ## Private deployment
 
+See [free beta setup](free-beta-setup.md) for the staged database transfer and email verification instructions.
+
 Production and Render use private beta safeguards. The public home page has an interactive sample. Only existing accounts can sign in. Use synthetic data with the temporary database.
 
 1. Check `/healthz` for a healthy database, `private_beta=true`, `email_signup_available=false`, `statements_enabled=false` and disabled bank provider modes. Provider configuration alone cannot verify delivery.

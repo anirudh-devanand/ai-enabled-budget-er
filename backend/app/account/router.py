@@ -21,7 +21,7 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
 
 @router.post("/delete/request", response_model=DeleteRequestResponse)
 async def request_account_deletion(user: CurrentUser, db: DbDep) -> DeleteRequestResponse:
-    """Start deletion: create a time-limited OTP (emailed when Resend is configured)."""
+    """Start deletion with a time-limited verification code."""
     return await service.request_deletion(db, user)
 
 

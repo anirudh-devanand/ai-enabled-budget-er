@@ -29,7 +29,7 @@ target_metadata = Base.metadata
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=database_url(get_settings().database_url),
+        url=database_url(get_settings().active_database_url),
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -49,6 +49,16 @@ async def run_migrations_online() -> None:
     try:
         connection = await migration_connection(engine)
         try:
+            if get_settings().database_mode in {"verify", "neon"}:
+                # Never seed an empty branch with a fresh AI allowance.
+                from app.core.cutover import check_import
+                try:
+                    await check_import(connection, get_settings(), set(target_metadata.tables))
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"Database import verification failed ({type(exc).__name__}). "
+                        "Keep traffic paused and check the source and imported branch."
+                    ) from None
             # Never retry DDL; errors should abort startup.
             await connection.run_sync(_run_migrations)
         finally:

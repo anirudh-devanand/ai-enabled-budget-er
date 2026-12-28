@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import ssl
 from collections.abc import AsyncIterator
 
 from sqlalchemy.engine import URL, make_url
@@ -23,6 +24,10 @@ _engine = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
 
 
+def _is_neon(url: URL) -> bool:
+    return bool(url.host and url.host.lower().endswith(".neon.tech"))
+
+
 def database_url(raw: str) -> URL:
     """Use identical PostgreSQL transport settings for migrations and the API."""
     url = make_url(raw.strip())
@@ -36,16 +41,48 @@ def database_url(raw: str) -> URL:
         if "ssl" in query and query["ssl"] != mode:
             raise ValueError("Use one PostgreSQL SSL setting")
         query["ssl"] = mode
-    if url.host not in {None, "localhost", "127.0.0.1", "::1", "postgres"}:
+    if _is_neon(url):
+        # Neon adds a libpq-only option. Use its recommended certificate
+        # and hostname verification for clients without channel binding.
+        query.pop("channel_binding", None)
+        query["ssl"] = "verify-full"
+    elif url.host not in {None, "localhost", "127.0.0.1", "::1", "postgres"}:
         query.setdefault("ssl", "require")
     return url.set(drivername="postgresql+asyncpg", query=query)
 
 
 def create_database_engine() -> AsyncEngine:
-    url = database_url(get_settings().database_url)
+    settings = get_settings()
+    if settings.database_mode in {"verify", "neon"}:
+        require_direct_neon(settings.active_database_url)
+    return engine_for_url(settings.active_database_url)
+
+
+def require_direct_neon(raw: str) -> None:
+    try:
+        url = database_url(raw)
+        valid = (
+            url.drivername == "postgresql+asyncpg" and _is_neon(url)
+            and "-pooler." not in url.host.lower()
+            and url.username and url.password and url.database
+            and url.port in {None, 5432} and set(url.query) <= {"ssl"}
+        )
+    except Exception:
+        raise ValueError("Invalid direct Neon connection") from None
+    if not valid:
+        raise ValueError("Use a direct Neon PostgreSQL endpoint with pooling disabled")
+
+
+def engine_for_url(raw: str) -> AsyncEngine:
+    url = database_url(raw)
     if url.drivername == "postgresql+asyncpg":
+        connect_args: dict[str, object] = {"timeout": 8}
+        if _is_neon(url):
+            # A mode string alone makes asyncpg 0.30 look for ~/.postgresql/root.crt.
+            # Override that argument with a verifying context using the OS trust store.
+            connect_args["ssl"] = ssl.create_default_context()
         return create_async_engine(
-            url, pool_pre_ping=True, pool_timeout=10, connect_args={"timeout": 8}
+            url, pool_pre_ping=True, pool_timeout=10, connect_args=connect_args
         )
     return create_async_engine(url, pool_pre_ping=True)
 

@@ -1,14 +1,14 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from fastapi.exceptions import RequestValidationError
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
-from app.account.email import public_email_available
+from app.account.email import email_configured, public_email_available
 from app.core import ai_budget as _ai_budget  # noqa: F401  (register allowance table)
 from app.account.router import router as account_router
 from app.assistant.router import router as assistant_router
@@ -43,6 +43,20 @@ app = FastAPI(
     debug=settings.debug,
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def maintenance(request: Request, call_next):
+    # Even reads may rotate sessions or sync a bank. Drain all application
+    # traffic before taking the snapshot. Keep liveness and readiness usable.
+    if get_settings().database_paused and request.url.path not in {"/healthz", "/livez"}:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": "Woney is moving its database. Please try again shortly."},
+            headers={"Retry-After": "120", "Cache-Control": "no-store"},
+        )
+    return await call_next(request)
+
 
 origins = settings.cors_origin_list()
 # Last added = outermost. Security headers should wrap CORS responses.
@@ -94,6 +108,8 @@ async def healthz() -> dict:
     """Bounded readiness probe, including database connectivity."""
     s = get_settings()
     flags = {
+        "database_paused": s.database_paused,
+        "database_mode": s.database_mode,
         "private_beta": s.public_beta,
         "statements_enabled": s.statements_enabled,
         "plaid_configured": s.plaid_configured,
@@ -111,7 +127,8 @@ async def healthz() -> dict:
         "llm_provider": s.suggestion_provider,
         "llm_enabled": bool(s.llm_enabled),
         "llm_privacy_strict": s.llm_privacy_strict,
-        "email_configured": bool(s.resend_api_key and s.email_from),
+        "email_provider": s.email_provider,
+        "email_configured": email_configured(),
         "email_signup_available": public_email_available() and (not s.public_beta or s.beta_signups_enabled),
     }
     try:

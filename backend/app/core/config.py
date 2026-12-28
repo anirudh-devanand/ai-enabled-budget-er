@@ -1,6 +1,7 @@
 import os
 import re
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -47,6 +48,24 @@ class Settings(BaseSettings):
         return not self.public_beta or self.beta_statements_enabled
 
     database_url: str = "postgresql+asyncpg://woney:woney@localhost:5432/woney"
+
+    # Keep the Blueprint-managed original available while checking the new copy.
+    database_mode: Literal["primary", "freeze", "verify", "neon"] = "primary"
+    neon_database_url: str | None = None
+
+    @property
+    def database_paused(self) -> bool:
+        return self.database_mode in {"freeze", "verify"}
+
+    @property
+    def active_database_url(self) -> str:
+        if self.database_mode == "primary" and self.neon_database_url:
+            raise RuntimeError("Select an explicit database mode before using a Neon connection")
+        if self.database_mode not in {"neon", "verify"}:
+            return self.database_url
+        if not self.neon_database_url:
+            raise RuntimeError("The direct Neon database connection is missing")
+        return self.neon_database_url
 
     # Dev defaults only; production values come from a secrets manager.
     jwt_secret: str = "dev-only-change-me"
@@ -110,7 +129,10 @@ class Settings(BaseSettings):
     microsoft_oauth_client_secret: str | None = None
     oauth_redirect_uri: str = "http://localhost:3000/login/oauth/callback"
 
-    # Optional email (Resend) — used for account-deletion OTPs when set.
+    # Independent sender identities prevent leaking a code to a fallback provider.
+    email_provider: Literal["resend", "brevo"] = "resend"
+    brevo_api_key: str | None = None
+    brevo_email_from: str | None = None
     resend_api_key: str | None = None
     email_from: str | None = None  # e.g. "Woney <noreply@yourdomain.com>"
 
@@ -138,6 +160,8 @@ class Settings(BaseSettings):
         "openai_api_key",
         "flinks_auth_key",
         "flinks_api_key",
+        "brevo_api_key",
+        "brevo_email_from",
         "resend_api_key",
         "email_from",
         "public_app_url",
